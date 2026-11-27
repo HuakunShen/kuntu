@@ -360,6 +360,16 @@ impl KuntuIndex {
           .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))
       },
     )?;
+    raw.create_scalar_function(
+      "kuntu_path_allowed",
+      1,
+      rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+      |ctx| {
+        Ok(!kuntu_core::denies_sensitive_path(Path::new(
+          ctx.get_raw(0).as_str()?,
+        )))
+      },
+    )?;
     let version: i64 = raw.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let tables: i64 = raw.query_row(
       "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
@@ -910,38 +920,41 @@ impl KuntuIndex {
     })
   }
   pub fn point_probe(&self) -> Result<i64> {
-    self.checked(|| {
-      self.recheck_read_access()?;
-      use rusqlite::OptionalExtension;
-      Ok(
-        self
-          .conn
-          .raw
-          .query_row("SELECT id FROM entries WHERE id=1", [], |r| r.get(0))
-          .optional()?
-          .unwrap_or(0),
-      )
-    })
+    self.entry_metric("COALESCE(MAX(e.id),0)", "e.id=1")
   }
   pub fn range_probe(&self) -> Result<i64> {
-    self.checked(|| {
-      self.recheck_read_access()?;
-      Ok(self.conn.raw.query_row(
-        "SELECT count(*) FROM entries WHERE id>=1 AND id<101",
-        [],
-        |r| r.get(0),
-      )?)
-    })
+    self.entry_metric("count(*)", "e.id>=1 AND e.id<101")
   }
   pub fn count_entries(&self) -> Result<i64> {
+    self.entry_metric("count(*)", "1")
+  }
+
+  fn entry_metric(&self, aggregate: &str, predicate: &str) -> Result<i64> {
     self.checked(|| {
       self.recheck_read_access()?;
-      Ok(
-        self
-          .conn
-          .raw
-          .query_row("SELECT count(*) FROM entries", [], |r| r.get(0))?,
-      )
+      let base = format!("SELECT {aggregate} FROM entries e");
+      if self.shared {
+        let sql = format!(
+          "{base} JOIN root_consumers m ON m.root_id=e.root_id AND m.consumer=?1
+           WHERE ({predicate}) AND {SHARED_ENTRY_VISIBILITY}"
+        );
+        Ok(
+          self
+            .conn
+            .raw
+            .prepare_cached(&sql)?
+            .query_row(params![self.consumer], |r| r.get(0))?,
+        )
+      } else {
+        let sql = format!("{base} WHERE {predicate}");
+        Ok(
+          self
+            .conn
+            .raw
+            .prepare_cached(&sql)?
+            .query_row([], |r| r.get(0))?,
+        )
+      }
     })
   }
   pub fn recheck_read_access(&self) -> Result<()> {
@@ -981,11 +994,22 @@ impl KuntuIndex {
           .ok_or(IndexError::EmptyScope)?;
         return Ok(if s.dirty { "dirty" } else { "ready" }.into());
       }
-      Ok(self.conn.raw.query_row(
-        "SELECT s.status FROM root_state s JOIN roots r ON r.id=s.root_id WHERE r.path=?1",
-        params![path.to_string_lossy()],
-        |r| r.get(0),
-      )?)
+      use rusqlite::OptionalExtension;
+      self
+        .conn
+        .raw
+        .prepare_cached(
+          "SELECT s.status FROM root_state s JOIN roots r ON r.id=s.root_id
+         WHERE r.path=?1 AND (?2=0 OR EXISTS (
+           SELECT 1 FROM root_consumers m WHERE m.root_id=r.id AND m.consumer=?3 AND m.enabled=1
+         ))",
+        )?
+        .query_row(
+          params![path.to_string_lossy(), self.shared, self.consumer],
+          |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(IndexError::EmptyScope)
     })
   }
   pub fn doctor(&self) -> Result<String> {

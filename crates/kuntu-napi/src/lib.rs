@@ -430,16 +430,17 @@ impl Task for StatusTask {
       &self.consumer,
       &self._reader,
       |index| {
-        let status = index.status().map_err(napi_error)?;
-        status
-          .into_iter()
-          .map(|row| {
-            let phase = index.root_state_name(&row.path).map_err(napi_error)?;
-            let mut dto: IndexRootStatusDto = row.into();
-            dto.status = phase;
-            Ok(dto)
-          })
-          .collect()
+        let status = index.status_with_phase(None).map_err(napi_error)?;
+        Ok(
+          status
+            .into_iter()
+            .map(|(row, phase)| {
+              let mut dto: IndexRootStatusDto = row.into();
+              dto.status = phase;
+              dto
+            })
+            .collect(),
+        )
       },
     )
   }
@@ -449,12 +450,8 @@ impl Task for StatusTask {
   }
 }
 
-/// Candidate budget of the JS search entry points. The addon's DTO exposes
-/// only `candidate_count` and `results` — never `IndexedSearchOutcome::
-/// coverage` — so JavaScript has no way to learn that a search was cut short.
-/// The budget therefore stays at the v0.4.0 hard bound: a match beyond
-/// `DEFAULT_FETCH_BUDGET` would otherwise disappear with no truncation
-/// signal (M1 review P2). The frozen JS surface is unchanged.
+/// Preserve the established candidate budget for JS callers. The DTO reports
+/// coverage for a search that reaches the bound or includes a building root.
 const JS_CANDIDATE_BUDGET: SearchOptions = SearchOptions {
   fetch_budget: kuntu_index::MAX_KFS_CANDIDATE_ROWS,
 };

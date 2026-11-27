@@ -263,16 +263,15 @@ fn run_index_command(
       Ok(format_repair_stats(&stats))
     }
     IndexCommand::Status => {
-      let status = index.status().map_err(|err| err.to_string())?;
-      let states = status
-        .iter()
-        .map(|r| {
-          index
-            .root_state_name(&r.path)
-            .map(|s| format!("{} status={s}", r.path.display()))
-            .map_err(|e| e.to_string())
+      let (status, states): (Vec<_>, Vec<_>) = index
+        .status_with_phase(None)
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .map(|(root, phase)| {
+          let state = format!("{} status={phase}", root.path.display());
+          (root, state)
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .unzip();
       Ok(format!("{}\n{}", format_status(&status), states.join("\n")))
     }
   }

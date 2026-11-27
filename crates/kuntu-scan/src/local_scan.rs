@@ -1416,7 +1416,7 @@ mod tests {
     }
   }
 
-  #[cfg(any(unix, windows))]
+  #[cfg(unix)]
   #[test]
   fn skipped_symlink_keeps_nested_folder_complete() {
     let target = Fixture::new();
@@ -1452,7 +1452,7 @@ mod tests {
     assert_eq!(report.coverage.issue_count, 1);
   }
 
-  #[cfg(unix)]
+  #[cfg(any(unix, windows))]
   #[test]
   fn local_report_measures_logical_and_unique_allocated_bytes() {
     let fixture = Fixture::new();

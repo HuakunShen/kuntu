@@ -285,17 +285,17 @@ fn handle_request(
 ) -> HttpResponse {
   match (request.method.as_str(), request.path.as_str()) {
     ("GET", "/health") => json_response(200, json!({ "ok": true })),
-    ("GET", "/status") => match index.status() {
+    ("GET", "/status") => match index.status_with_phase(Some(allowed_roots)) {
       Ok(status) => json_response(
         200,
         json!({
-            "roots": status.into_iter().map(|root| {
+            "roots": status.into_iter().map(|(root, phase)| {
                 json!({
                     "path": root.path.to_string_lossy(),
                     "entry_count": root.entry_count,
                     "generation": root.generation,
                     "dirty": root.dirty,
-                    "status": index.root_state_name(&root.path).unwrap_or_else(|_|"dirty".into()),
+                    "status": phase,
                     "last_full_scan_at": root.last_full_scan_at,
                     "last_incremental_at": root.last_incremental_at
                 })
@@ -670,6 +670,34 @@ mod tests {
 
     assert_eq!(response.status, 200);
     assert!(response.body.contains("\"ok\":true"));
+  }
+
+  #[test]
+  fn r1_status_excludes_prior_daemon_roots() {
+    let base = temp_dir("status-scope");
+    fs::create_dir_all(&base).unwrap();
+    let home = Home::open(&base.join("home")).unwrap();
+    let previous = SearchRoot::new(base.join("previous"));
+    let current = SearchRoot::new(base.join("current"));
+    let index = KuntuIndex::open_shared(home.clone(), false, "daemon").unwrap();
+    index.register_root(&previous).unwrap();
+    drop(index);
+    let mut restarted = KuntuIndex::open_shared(home, false, "daemon").unwrap();
+    restarted.register_root(&current).unwrap();
+    let response = handle_request(
+      &mut restarted,
+      HttpRequest {
+        method: "GET".into(),
+        path: "/status".into(),
+        body: Vec::new(),
+      },
+      &[current.clone()],
+    );
+    assert_eq!(response.status, 200);
+    let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+    let roots = body["roots"].as_array().unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0]["path"].as_str(), current.path.to_str());
   }
 
   #[test]

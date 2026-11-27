@@ -102,6 +102,10 @@ test("strict consumer ignores permissive indexing union and supplied query flags
     try {
       strict.registerRoots([{path:root}]);permissive.registerRoots([{path:root,includeHidden:true,includeIgnored:true}]);
       const deadline=Date.now()+6000;while(true){const rows=await permissive.status();if(rows[0]?.status==="ready"&&rows[0].entryCount>=4)break;assert.ok(Date.now()<deadline);await new Promise(r=>setTimeout(r,10));}
+      const [strictStatus] = await strict.status();
+      const [permissiveStatus] = await permissive.status();
+      assert.equal(strictStatus.status, "ready");
+      assert.ok(strictStatus.entryCount < permissiveStatus.entryCount);
       const request={roots:[{path:root,includeHidden:true,includeIgnored:true}],query:"file",includeHidden:true,includeIgnored:true};
       const denied=await strict.search(request);assert.ok(denied.results.some(r=>r.path.endsWith("visible-file.md")));assert.ok(denied.results.every(r=>!r.path.includes(".hidden-file")&&!r.path.includes("node_modules")));
       const allowed=await permissive.search(request);assert.ok(allowed.results.some(r=>r.path.includes(".hidden-file")));assert.ok(allowed.results.some(r=>r.path.includes("node_modules")));

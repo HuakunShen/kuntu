@@ -440,6 +440,183 @@ fn requested_scope_cannot_widen_config_even_on_an_early_return() {
 }
 
 #[test]
+fn r1_shared_posting_window_ignores_foreign_and_stale_entries() {
+  let (home, strict, mut writer) = fixture();
+  std::fs::write(strict.roots[0].path.join("windowz.md"), "x").unwrap();
+  writer.rebuild(&strict).unwrap();
+  let own_id = writer.register_root(&strict.roots[0]).unwrap();
+  let foreign_path = home.path.join("other");
+  std::fs::create_dir(&foreign_path).unwrap();
+  let foreign_root = SearchRoot::new(foreign_path);
+  let other = KuntuIndex::open_shared(home.clone(), false, "other").unwrap();
+  let foreign_id = other.register_root(&foreign_root).unwrap();
+  let reader = KuntuIndex::open_shared(home, true, "strict").unwrap();
+  let config = SearchConfig {
+    roots: vec![strict.roots[0].clone(), foreign_root.clone()],
+  };
+  let scope = kuntu_core::SearchScope::new(vec![own_id, foreign_id, i64::MAX]).unwrap();
+  let query = SearchQuery::new("window");
+  let budget = SearchOptions { fetch_budget: 1 };
+  let baseline = reader.search_with_options(&strict, &query, budget).unwrap();
+  assert_eq!(baseline.candidate_count, 1);
+  assert_eq!(baseline.coverage, CandidateCoverage::Complete);
+  let miss = SearchQuery::new("otheronly");
+  let baseline_miss = reader.search_with_options(&strict, &miss, budget).unwrap();
+
+  let tx = writer.conn.begin_writer_txn(false).unwrap();
+  tx.conn
+    .raw
+    .execute(
+      "INSERT INTO entries(root_id,path,name,kind) VALUES(?1,?2,'windowa',1)",
+      params![
+        foreign_id,
+        foreign_root.path.join("windowa").to_string_lossy()
+      ],
+    )
+    .unwrap();
+  let foreign_entry = tx.conn.raw.last_insert_rowid();
+  tx.conn
+    .raw
+    .execute(
+      "INSERT INTO name_postings VALUES ('windowa',?1),('otheronly',?1)",
+      params![foreign_entry],
+    )
+    .unwrap();
+  block_on(tx.commit()).unwrap();
+
+  let check = |query: &SearchQuery, expected: &IndexedSearchOutcome, budget: SearchOptions| {
+    let actual = reader
+      .search_scoped(&config, &scope, query, budget)
+      .unwrap();
+    assert_eq!(actual.results, expected.results);
+    assert_eq!(actual.candidate_count, expected.candidate_count);
+    assert_eq!(actual.truncated, expected.truncated);
+    assert_eq!(actual.coverage, expected.coverage);
+  };
+  check(&query, &baseline, budget);
+  check(&miss, &baseline_miss, budget);
+
+  let broad = SearchOptions {
+    fetch_budget: MAX_KFS_CANDIDATE_ROWS,
+  };
+  let tx = writer.conn.begin_writer_txn(false).unwrap();
+  tx.conn
+    .raw
+    .execute(
+      "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<50000)
+     INSERT INTO entries(root_id,path,name,kind) SELECT ?1,?2 || '/' || n,'windowa',1 FROM seq",
+      params![foreign_id, foreign_root.path.to_string_lossy()],
+    )
+    .unwrap();
+  tx.conn
+    .raw
+    .execute(
+      "INSERT OR IGNORE INTO name_postings SELECT 'windowa',id FROM entries WHERE root_id=?1",
+      params![foreign_id],
+    )
+    .unwrap();
+  tx.conn
+    .raw
+    .execute(
+      "INSERT OR IGNORE INTO path_postings SELECT 'otheronly',id FROM entries WHERE root_id=?1",
+      params![foreign_id],
+    )
+    .unwrap();
+  tx.conn
+    .raw
+    .execute("INSERT INTO name_postings VALUES('windowa',-1)", [])
+    .unwrap();
+  block_on(tx.commit()).unwrap();
+  let mut disabled = foreign_root;
+  disabled.enabled = false;
+  writer.register_root(&disabled).unwrap();
+  check(&query, &baseline, broad);
+  check(&miss, &baseline_miss, broad);
+  writer
+    .conn
+    .raw
+    .execute(
+      "DELETE FROM root_consumers WHERE root_id=?1 AND consumer='strict'",
+      params![foreign_id],
+    )
+    .unwrap();
+  check(&query, &baseline, broad);
+  assert!(matches!(
+    reader.search_scoped(
+      &config,
+      &kuntu_core::SearchScope::new(vec![foreign_id, i64::MAX]).unwrap(),
+      &query,
+      broad,
+    ),
+    Err(IndexError::EmptyScope)
+  ));
+  let own_scope = kuntu_core::SearchScope::new(vec![own_id]).unwrap();
+  writer.register_root(&config.roots[1]).unwrap();
+  let restricted = reader
+    .search_scoped(&config, &own_scope, &query, broad)
+    .unwrap();
+  assert_eq!(restricted.results, baseline.results);
+  assert_eq!(restricted.candidate_count, baseline.candidate_count);
+  assert_eq!(restricted.truncated, baseline.truncated);
+  assert_eq!(restricted.coverage, baseline.coverage);
+}
+
+#[test]
+fn r1_status_and_probes_use_consumer_visibility() {
+  let (home, strict, mut writer) = fixture();
+  let reader = KuntuIndex::open_shared(home.clone(), true, "strict").unwrap();
+  let baseline = reader.status().unwrap()[0].entry_count;
+  let baseline_probes = (
+    reader.point_probe().unwrap(),
+    reader.range_probe().unwrap(),
+    reader.count_entries().unwrap(),
+  );
+  let other = KuntuIndex::open_shared(home.clone(), false, "other").unwrap();
+  other
+    .register_root(&strict.roots[0].clone().include_hidden(true))
+    .unwrap();
+  writer.rebuild(&strict).unwrap();
+  let foreign_path = home.path.join("foreign");
+  std::fs::create_dir(&foreign_path).unwrap();
+  let foreign_root = SearchRoot::new(&foreign_path);
+  let foreign = other.register_root(&foreign_root).unwrap();
+  writer.begin_scan(foreign).unwrap();
+  assert!(matches!(
+    reader.root_state_name(&foreign_path),
+    Err(IndexError::EmptyScope)
+  ));
+  writer
+    .register_root(&SearchRoot {
+      enabled: false,
+      ..foreign_root
+    })
+    .unwrap();
+  assert!(matches!(
+    reader.root_state_name(&foreign_path),
+    Err(IndexError::EmptyScope)
+  ));
+  assert_eq!(reader.status().unwrap()[0].entry_count, baseline);
+  assert_eq!(
+    (
+      reader.point_probe().unwrap(),
+      reader.range_probe().unwrap(),
+      reader.count_entries().unwrap()
+    ),
+    baseline_probes
+  );
+  assert!(
+    other
+      .status()
+      .unwrap()
+      .iter()
+      .find(|row| row.path == strict.roots[0].path)
+      .unwrap()
+      .entry_count
+      > baseline
+  );
+}
+
+#[test]
 fn shared_search_scope_excludes_another_consumers_results_and_build_state() {
   let (home, strict_config, index) = fixture();
   let strict_id = index.register_root(&strict_config.roots[0]).unwrap();

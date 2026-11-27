@@ -504,9 +504,7 @@ impl KuntuIndex {
           },
         });
       }
-      let scope = kuntu_core::SearchScope::new(block_on(root_ids_for_config(&self.conn, config))?)
-        .map_err(|_| IndexError::EmptyScope)?;
-      self.search_scoped(config, &scope, query, options)
+      self.search_v3(config, None, query, options)
     })
   }
 
@@ -518,42 +516,50 @@ impl KuntuIndex {
     query: &SearchQuery,
     options: SearchOptions,
   ) -> Result<IndexedSearchOutcome> {
+    self.search_v3(config, Some(requested), query, options)
+  }
+
+  fn search_v3(
+    &self,
+    config: &SearchConfig,
+    requested: Option<&kuntu_core::SearchScope>,
+    query: &SearchQuery,
+    options: SearchOptions,
+  ) -> Result<IndexedSearchOutcome> {
     self.checked(|| {
       self.search_profile.set(SearchProfile::default());
-      self.recheck_read_access()?;
       if self.legacy.is_some() {
         return Err(IndexError::RecreateRequired);
       }
+      let read_view = self.conn.raw.unchecked_transaction()?;
+      self.recheck_read_access()?;
       let configured = block_on(root_ids_for_config(&self.conn, config))?;
-      let root_ids = kuntu_core::SearchScope::new(
-        requested
-          .ids()
-          .iter()
-          .filter(|id| configured.contains(id))
-          .copied()
-          .collect(),
-      )
-      .map_err(|_| IndexError::EmptyScope)?;
-      let root_ids = root_ids.ids();
+      let root_ids = configured
+        .into_iter()
+        .filter(|id| requested.is_none_or(|scope| scope.ids().contains(id)))
+        .collect::<Vec<_>>();
       let budget = options.fetch_budget.clamp(1, MAX_KFS_CANDIDATE_ROWS);
       self.poll_changes()?;
-      let admission = block_on(CandidateScope::load(
+      let scope = block_on(CandidateScope::load(
         &self.conn,
-        root_ids,
+        &root_ids,
         query,
         &self.consumer,
         self.shared,
-        config,
       ))?;
-      if admission.allowed_roots.is_empty() {
+      if scope.allowed_roots.is_empty() {
         return Err(IndexError::EmptyScope);
       }
-      block_on(async {
+      let shared_postings = self.shared.then(|| SharedPostingScope {
+        consumer: &self.consumer,
+        root_ids: serde_json::json!(scope.allowed_roots).to_string(),
+      });
+      let outcome: Result<_> = block_on(async {
         let empty = IndexedSearchOutcome {
           candidate_count: 0,
           results: Vec::new(),
           truncated: false,
-          coverage: if self.has_building(&admission.allowed_roots)? {
+          coverage: if self.has_building(&scope.allowed_roots)? {
             CandidateCoverage::Building
           } else {
             CandidateCoverage::Complete
@@ -585,7 +591,14 @@ impl KuntuIndex {
 
         let mut lists: Vec<(String, TokenPostings)> = Vec::new();
         for term in &unique_terms {
-          let postings = load_postings(&self.conn, term, DRIVER_PROBE_ROWS, usize::MAX).await?;
+          let postings = load_postings(
+            &self.conn,
+            term,
+            DRIVER_PROBE_ROWS,
+            usize::MAX,
+            shared_postings.as_ref(),
+          )
+          .await?;
           if postings.complete && postings.ids.is_empty() {
             // A token that matches nothing ends the search: empty and complete.
             return Ok(empty);
@@ -601,6 +614,7 @@ impl KuntuIndex {
               term,
               MAX_KFS_CANDIDATE_ROWS * 3,
               MAX_KFS_CANDIDATE_ROWS,
+              shared_postings.as_ref(),
             )
             .await?;
             lists.push((term.clone(), postings));
@@ -640,17 +654,9 @@ impl KuntuIndex {
         // therefore applied to each fetched row before it can become a
         // candidate, so nothing outside the configured scope or policy is ever
         // ranked, and the budget counts only admitted rows.
-        let scope = CandidateScope::load(
-          &self.conn,
-          root_ids,
-          query,
-          &self.consumer,
-          self.shared,
-          config,
-        )
-        .await?;
         let mut candidates: Vec<CandidateRow> = Vec::new();
         let mut examined = 0usize;
+        let mut shared_budget_truncated = false;
         'chunks: for chunk in id_list.chunks(FETCH_CHUNK_IDS) {
           let mut admitted: HashMap<i64, CandidateRow> = HashMap::with_capacity(chunk.len());
           for entry in fetch_entries_by_id(&self.conn, chunk).await? {
@@ -667,15 +673,21 @@ impl KuntuIndex {
           for id in chunk {
             examined += 1;
             if let Some(candidate) = admitted.remove(id) {
-              candidates.push(candidate);
               if candidates.len() == budget {
+                shared_budget_truncated = true;
+                break 'chunks;
+              }
+              candidates.push(candidate);
+              if !self.shared && candidates.len() == budget {
                 break 'chunks;
               }
             }
           }
         }
-        // The budget stopped the search before every id was examined.
-        let budget_truncated = candidates.len() == budget && examined < id_list.len();
+        // Shared coverage needs a further eligible candidate. Private v3
+        // preserves the established budget signal for remaining postings.
+        let budget_truncated = shared_budget_truncated
+          || (!self.shared && candidates.len() == budget && examined < id_list.len());
         let any_token_saturated = any_token_saturated || budget_truncated;
         let candidate_count = candidates.len();
         let candidate_saturated = any_token_saturated;
@@ -741,7 +753,10 @@ impl KuntuIndex {
           truncated,
           coverage,
         })
-      })
+      });
+      let outcome = outcome?;
+      read_view.commit()?;
+      Ok(outcome)
     })
   }
 
@@ -750,36 +765,81 @@ impl KuntuIndex {
   }
 
   pub fn status(&self) -> Result<Vec<RootStatus>> {
+    Ok(
+      self
+        .status_with_phase(None)?
+        .into_iter()
+        .map(|(status, _)| status)
+        .collect(),
+    )
+  }
+
+  /// Read membership, visible counts and phase in one statement. Hosts can
+  /// further restrict status to the enabled roots in their current config.
+  pub fn status_with_phase(
+    &self,
+    roots: Option<&[SearchRoot]>,
+  ) -> Result<Vec<(RootStatus, String)>> {
     self.checked(|| {
-    self.recheck_read_access()?;
-    if let Some(legacy) = &self.legacy {
-      return legacy.status().map_err(legacy_error);
-    }
-    block_on(async {
-      let mut rows = self.conn.query(
-        "SELECT r.path, COALESCE(s.entry_count, 0), COALESCE(s.generation, 0), COALESCE(s.dirty, 0),
-                s.last_full_scan_at, s.last_incremental_at
-         FROM roots r
-         LEFT JOIN root_state s ON s.root_id = r.id
-         WHERE (?1=0 OR r.id IN (SELECT root_id FROM root_consumers WHERE consumer=?2 AND enabled=1))
-         ORDER BY r.path",
-        params![self.shared,self.consumer],
-      )
-      .await?;
-      let mut collected = Vec::new();
-      while let Some(row) = rows.next().await? {
-        collected.push(RootStatus {
-          path: PathBuf::from(row.get::<String>(0)?),
-          entry_count: usize::try_from(row.get::<i64>(1)?).unwrap_or(0),
-          generation: row.get::<i64>(2)?,
-          dirty: row.get::<i64>(3)? != 0,
-          last_full_scan_at: row.get::<Option<i64>>(4)?,
-          last_incremental_at: row.get::<Option<i64>>(5)?,
-        });
+      self.recheck_read_access()?;
+      if let Some(legacy) = &self.legacy {
+        return Ok(
+          legacy
+            .status()
+            .map_err(legacy_error)?
+            .into_iter()
+            .filter(|status| {
+              roots.is_none_or(|roots| {
+                roots
+                  .iter()
+                  .any(|root| root.enabled && root.path == status.path)
+              })
+            })
+            .map(|status| {
+              let phase = if status.dirty { "dirty" } else { "ready" };
+              (status, phase.into())
+            })
+            .collect(),
+        );
       }
-      Ok(collected)
+      let paths = roots.map(|roots| {
+        let enabled = roots
+          .iter()
+          .filter(|root| root.enabled)
+          .map(|root| root.path.to_string_lossy())
+          .collect::<Vec<_>>();
+        serde_json::json!(enabled).to_string()
+      });
+      let sql = format!(
+        "SELECT r.path,
+                CASE WHEN ?1 THEN (SELECT count(*) FROM entries e
+                  WHERE e.root_id=r.id AND {SHARED_ENTRY_VISIBILITY})
+                  ELSE COALESCE(s.entry_count, 0) END,
+                COALESCE(s.generation, 0), COALESCE(s.dirty, 0),
+                s.last_full_scan_at, s.last_incremental_at, COALESCE(s.status, 'dirty')
+         FROM roots r
+         LEFT JOIN root_state s ON s.root_id=r.id
+         LEFT JOIN root_consumers m ON m.root_id=r.id AND m.consumer=?2
+         WHERE (?1=0 OR m.enabled=1)
+           AND (?3 IS NULL OR r.path IN (SELECT value FROM json_each(?3)))
+         ORDER BY r.path"
+      );
+      let mut stmt = self.conn.raw.prepare_cached(&sql)?;
+      let rows = stmt.query_map(params![self.shared, self.consumer, paths], |row| {
+        Ok((
+          RootStatus {
+            path: PathBuf::from(row.get::<_, String>(0)?),
+            entry_count: usize::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+            generation: row.get(2)?,
+            dirty: row.get::<_, i64>(3)? != 0,
+            last_full_scan_at: row.get(4)?,
+            last_incremental_at: row.get(5)?,
+          },
+          row.get(6)?,
+        ))
+      })?;
+      Ok(rows.collect::<rusqlite::Result<_>>()?)
     })
-      })
   }
 }
 
@@ -847,7 +907,6 @@ impl CandidateScope {
     query: &SearchQuery,
     consumer: &str,
     shared: bool,
-    _config: &SearchConfig,
   ) -> Result<Self> {
     let mut root_meta = HashMap::new();
     let mut rows=conn.query("SELECT root_id,priority,include_hidden,include_ignored FROM root_consumers WHERE consumer=?1 AND enabled=1",params![consumer]).await?;
@@ -1025,6 +1084,18 @@ struct TokenPostings {
   complete: bool,
 }
 
+struct SharedPostingScope<'a> {
+  consumer: &'a str,
+  root_ids: String,
+}
+
+// Apply consumer visibility before a SQL LIMIT or Rust posting cap. Reuse
+// the predicate for status counts and probes so the same rows are visible.
+const SHARED_ENTRY_VISIBILITY: &str = "m.enabled=1 AND (e.flags & 4)=0
+  AND ((e.flags & 1)=0 OR m.include_hidden=1)
+  AND ((e.flags & 2)=0 OR m.include_ignored=1)
+  AND kuntu_path_allowed(e.path)";
+
 /// Load the posting rows of every term that starts with `term`, stopping after
 /// `row_limit` rows or `distinct_cap` distinct ids. The statement is a plain
 /// range over the covering primary-key index: no `DISTINCT`, no `ORDER BY`
@@ -1034,16 +1105,33 @@ async fn load_postings(
   term: &str,
   row_limit: usize,
   distinct_cap: usize,
+  scope: Option<&SharedPostingScope<'_>>,
 ) -> Result<TokenPostings> {
   let mut ids = HashMap::new();
   let mut complete = true;
   for name in [true, false] {
-    let values = vec![
+    let mut values = vec![
       Value::from(term.to_string()),
       Value::from(term_prefix_upper_bound(term)),
       Value::from(i64::try_from(row_limit).unwrap_or(i64::MAX - 1) + 1),
     ];
-    let mut statement = conn.raw.prepare_cached(&postings_sql(name))?;
+    let sql = if let Some(scope) = scope {
+      values.push(Value::from(scope.consumer.to_string()));
+      values.push(Value::from(scope.root_ids.clone()));
+      format!(
+        "SELECT p.entry_id FROM {} p
+         CROSS JOIN entries e ON e.id=p.entry_id
+         CROSS JOIN root_consumers m ON m.root_id=e.root_id AND m.consumer=?4
+         WHERE p.term>=?1 AND p.term<?2
+           AND e.root_id IN (SELECT value FROM json_each(?5))
+           AND {SHARED_ENTRY_VISIBILITY}
+         ORDER BY p.term,p.entry_id LIMIT ?3",
+        postings_table(name),
+      )
+    } else {
+      postings_sql(name)
+    };
+    let mut statement = conn.raw.prepare_cached(&sql)?;
     let mut rows = statement.query(params_from_iter(values))?;
     let mut count = 0;
     while let Some(row) = rows.next()? {
@@ -1062,12 +1150,16 @@ async fn load_postings(
 fn postings_sql(name: bool) -> String {
   format!(
     "SELECT entry_id FROM {} WHERE term >= ?1 AND term < ?2 LIMIT ?3",
-    if name {
-      "name_postings"
-    } else {
-      "path_postings"
-    }
+    postings_table(name)
   )
+}
+
+fn postings_table(name: bool) -> &'static str {
+  if name {
+    "name_postings"
+  } else {
+    "path_postings"
+  }
 }
 
 /// Position of the complete list with the fewest entries.
