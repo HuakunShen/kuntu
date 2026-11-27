@@ -145,3 +145,29 @@ which adds a lint-only change to the daemon regression test.
 | Release Node addon | Five tests and TypeScript declaration checks passed. Generated bindings matched Git. |
 | Four-host smoke | Two passes on one shared store with 4,626 ms and 4,623 ms lease takeover. |
 | 100k release gate | Nine query classes passed. The largest best-of-three time was 10.2 ms. See [v0.6.0.json](../perf/v0.6.0.json). |
+
+## Round 4 changes
+
+| Round 3 finding | RED evidence | Change |
+| --- | --- | --- |
+| K1-R3-01 | Under a real rollback-journal exclusive lock, a query started late in the read window exceeded its deadline by 332 ms. | Budgeted operations replace the fixed SQLite timeout with a scoped busy handler. Each retry checks the same absolute deadline and cancellation, and sleeps for at most 2 ms or the remaining time. The connection restores its normal timeout and removes the progress handler when the operation ends. The regression also checks cancellation while the lock remains held and reuse of the same connection after release. |
+| K1-R3-02 | With 525,000 authorized entries, both status and total count failed with `ReadBudgetExceeded`. | Status reads root metadata and phase first and keeps the same shared snapshot for the optional count. The count phase has an aggregate budget of up to 250 ms and about one million VM instructions within the original deadline. Counts inspect visible entries up to a 10,000 lower bound, and carry a completeness flag. A count budget error retains the phase rows and any counts already obtained. The large fixture checks a marked lower bound, then changes the root to mostly hidden entries and verifies both roots still report `ready` when the count budget runs out. |
+
+Round 3's verified source is `7dc6f455bfa0a4842c1c29c50f66eaf1866af32b`,
+as recorded in its logs and the Round 3 verification above.
+
+### Round 4 verification
+
+The RED source is `738738f67c4471887aa0b6da0a424c041467d501`.
+The focused GREEN and full validation use
+`286dcebda334c890d7cc3308441e3d8db4182449`.
+
+| Check | Result |
+| --- | --- |
+| Actual SQLite lock | Late lock returned about 1 ms after the deadline, compared with 332 ms in RED. Cancellation returned in under 1 ms in the final focused run. The connection read successfully after the lock was released and its original timeout was restored. |
+| Large shared status | 525,000 seeded entries. The visible case reported 10,000 as a lower bound. The hidden-heavy case retained both `ready` phases with incomplete counts. |
+| Locked workspace | 245 passed, 0 failed, 10 ignored on macOS arm64 |
+| Static checks | Strict workspace Clippy passed. Windows MSVC x86-64 compiled the scanner and its tests. |
+| Release CLI and Node addon | Builds passed. Five Node tests and TypeScript declaration checks passed. The generated declarations matched the committed completeness field. |
+| Four-host smoke | Two passes on one shared store with 4,768 ms and 4,764 ms lease takeover. |
+| 100k release gate | Nine query classes passed. The largest best-of-three time was 9.4 ms. See [v0.6.0.json](../perf/v0.6.0.json). |

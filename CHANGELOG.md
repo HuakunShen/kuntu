@@ -25,6 +25,9 @@
 - Bounds shared SQLite reads with cancellation, a deadline and a VM work
   limit. Store-wide diagnostics use an explicit local maintenance handle.
   CLI status honors a supplied `--root` without registering it.
+- Each SQLite lock retry checks the remaining read window and cancellation.
+  Shared status reads phase before bounded visible counts. Incomplete counts
+  carry a lower-bound marker in the Rust, CLI, daemon and Node interfaces.
 
 ## v0.5.0 history
 
