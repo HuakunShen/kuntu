@@ -702,7 +702,7 @@ mod tests {
         path: "/status".into(),
         body: Vec::new(),
       },
-      &[current.clone()],
+      std::slice::from_ref(&current),
     );
     assert_eq!(response.status, 200);
     let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
