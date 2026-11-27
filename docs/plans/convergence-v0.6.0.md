@@ -9,7 +9,7 @@ use isolated homes and separate consumers to verify that boundary.
 | --- | --- | --- |
 | C | `1677590` | M1 `e164d67`, M2 `2a12df3`, and internal SSD gate correction |
 | B | `6863712` | Cooperative scan `0abcd37`, progress hardening `dca9814`, bounded scan and iCloud hardening |
-| A | `6fc81ea` | Public PR #9 (`607360a`, `3c7cbdf`) and PR #10 (`e22e1b4`) |
+| A | `6fc81ea` → `29245f61` | Public PR #9 (`607360a`, `3c7cbdf`), #10 (`e22e1b4`), #12 (observer), and #13 (protected Windows scans and local-only candidates) |
 
 ## Execution
 
@@ -77,7 +77,7 @@ use isolated homes and separate consumers to verify that boundary.
   `cargo test --release -p kuntu-index --locked realistic_fixture_latency_gate -- --ignored --nocapture`.
   This gate checks candidate behavior and asserts the per-query latency limits.
 
-## Candidate evidence
+## Round 1 candidate evidence
 
 | Check | macOS arm64 result |
 | --- | --- |
@@ -85,4 +85,32 @@ use isolated homes and separate consumers to verify that boundary.
 | Scanner lint gate | `cargo clippy -p kuntu-scan --all-targets --locked -- -D warnings` passed |
 | Release native addon | Node 26.13.1, 5 smoke tests passed, declarations typechecked and generated bindings matched Git |
 | Four-host shared-store smoke | One store identity across CLI, daemon and both Node hosts. The first run with the old hard-coded external-disk fixture missed the six-second lease handoff gate. With isolated internal SSD scratch, two consecutive runs took 4,801 ms and 4,740 ms. |
-| 100k release latency gate | All nine query classes passed. The slowest best-of-three warm time was 17.0 ms. Full measurements are in [v0.6.0.json](../perf/v0.6.0.json). |
+| 100k release latency gate | All nine query classes passed. The slowest best-of-three warm time was 17.0 ms. |
+
+## Round 2 changes
+
+| Round 1 finding | RED evidence | Change |
+| --- | --- | --- |
+| K1-R1-01 | A foreign posting changed the one-hit, one-candidate-budget baseline from `Complete` to `Truncated`. | Search takes one SQLite read snapshot for configuration, enabled membership, posting probes, candidate admission and coverage. Shared posting statements join live entries and enabled membership and apply root and row visibility before either posting cap. The fetch budget only marks shared results truncated when another eligible candidate exists. Regression cases cover dense foreign names and path terms, stale posting and scope IDs, disabled and removed membership, and a mixed configuration narrowed by the requested scope. |
+| K1-R1-02 | A shared reader obtained the phase of another consumer's root. Daemon status showed two roots after restarting with one. Node consumers with different permissions obtained equal union counts. | Rust root-phase and entry probes use consumer visibility. A single status statement reads membership, phase and visible entry count. The daemon limits it to its currently configured enabled roots. Node and CLI use the same status snapshot. |
+| K1-R1-03 | Cancelling at the first staged entry still enumerated 32 entries. Cancelling after a failed final-root metadata call yielded success. | Both traversal paths check stop state before and after enumerating each entry, after metadata and before publishing an outcome. Cancellation and deadline tests use barriers. |
+| K1-R1-04 | The candidate lacked the current public `main` tip. | Merged `29245f61c3cd1e5e0da46f296ef6dfb78234ff82` as an ancestor. PR #12's `ScanObserver` runs on the cooperative traversal and returns completed roots if interrupted. PR #13's protected Windows walker, local-only candidates and wire-path serialization are included. |
+
+Shared queries retain the v3 schema and its term-prefix indexes. SQLite may
+inspect matching posting rows from other roots while applying the join.
+Only qualifying rows can enter the bounded posting windows or affect coverage
+and result selection. The scope guarantee covers the returned data and
+coverage; search latency still depends on the shared posting index.
+
+### Round 2 verification
+
+Verified source revision `b265947aee1836c82a02f253a43aeccd8f03b3df`.
+
+| Check | Result |
+| --- | --- |
+| Locked workspace | macOS arm64, 239 passed, 0 failed, 10 ignored |
+| Scanner | macOS strict Clippy passed, including all targets. Windows MSVC x86-64 cross-check compiled the scan crate and its tests. |
+| Release CLI and NAPI | Both built. Five Node tests passed, TypeScript checks passed, and generated bindings matched Git. |
+| Four-host shared-store smoke | Two runs confirmed one store identity and lease takeover in 4,770 ms and 4,747 ms. The log records both binary SHA-256 hashes. |
+| Release 100k gate | All nine query classes passed. Largest best-of-three time was 10.0 ms. See [v0.6.0.json](../perf/v0.6.0.json). |
+| Remote ancestry | Read-only remote check returned `29245f61` for `main`. The commit is an ancestor of this candidate. |

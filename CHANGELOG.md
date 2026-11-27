@@ -7,14 +7,18 @@
 - Adds cooperative cancellation, deadlines, progress and bounded scan admission
   to the generic tree scanner. Opt-in symlink following works in ordinary and
   collapsed traversal. Existing callers keep the no-follow default.
+- Integrates public PR #12's live scan observer and PR #13's protected Windows
+  scans and local-only candidate discovery. The cooperative walker checks for
+  cancellation and deadlines during directory enumeration.
 - Hardens iCloud eviction planning and execution with bounded work and
   revalidation before eviction.
 - Counts protected local scan skips by reason. A deliberately skipped symlink
   no longer marks its parent folder partial or fills the bounded issue list.
 - Carries forward the M2 shared store, its writer lease, per-consumer
   `SearchScope`, and the Node `openShared`, `openClient` and `openReadOnly`
-  factories. Search coverage reports rebuilding only for roots in the
-  requesting consumer's scope.
+  factories. Shared query scope applies before candidate limits. Status and
+  counts reflect consumer visibility, with daemon status restricted to its
+  current configured roots.
 
 ## v0.5.0 history
 
