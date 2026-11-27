@@ -261,10 +261,19 @@ mod tests {
     let _cleanup = Cleanup(root.clone());
     let exact = root.join(name).join("node_modules");
     let adjacent = root.join("n\u{fffd}").join("node_modules");
-    for path in [&exact, &adjacent] {
-      create_dir_all(path).unwrap();
-      write(path.join("fixture"), "x").unwrap();
-    }
+    create_dir_all(&adjacent).unwrap();
+    write(adjacent.join("fixture"), "x").unwrap();
+    let exact_on_disk = match create_dir_all(&exact) {
+      Ok(()) => {
+        write(exact.join("fixture"), "x").unwrap();
+        true
+      }
+      // APFS rejects ill-formed names. Test the wire contract there using
+      // the exact path with a real, separately discovered adjacent candidate.
+      #[cfg(target_os = "macos")]
+      Err(error) if error.raw_os_error() == Some(libc::EILSEQ) => false,
+      Err(error) => panic!("cannot create exact-path fixture: {error}"),
+    };
     let candidates = find_local_candidates(CandidateOptions {
       roots: vec![root],
       presets: vec![CleanupPreset::Node],
@@ -273,13 +282,24 @@ mod tests {
     })
     .unwrap()
     .candidates;
-    assert_eq!(candidates.len(), 2);
-    let original = candidates.iter().find(|entry| entry.path == exact).unwrap();
+    assert_eq!(candidates.len(), 1 + usize::from(exact_on_disk));
     let literal = candidates
       .iter()
       .find(|entry| entry.path == adjacent)
       .unwrap();
-    assert!(serde_json::to_string(original).is_err());
+    let original = if exact_on_disk {
+      candidates
+        .iter()
+        .find(|entry| entry.path == exact)
+        .unwrap()
+        .clone()
+    } else {
+      CleanupCandidate {
+        path: exact.clone(),
+        ..literal.clone()
+      }
+    };
+    assert!(serde_json::to_string(&original).is_err());
     let exact_plan = build_removal_plan(vec![original.clone()]);
     assert_eq!(exact_plan.entries[0].path, exact);
     assert!(serde_json::to_string(&exact_plan).is_err());
@@ -289,7 +309,8 @@ mod tests {
       serde_json::from_str(&serde_json::to_string(&build_removal_plan(vec![literal])).unwrap())
         .unwrap();
     assert_eq!(restored.entries[0].path, adjacent);
-    assert!(exact.is_dir() && adjacent.is_dir());
+    assert_eq!(exact.is_dir(), exact_on_disk);
+    assert!(adjacent.is_dir());
   }
   use std::time::{SystemTime, UNIX_EPOCH};
 
