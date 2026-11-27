@@ -166,6 +166,8 @@ impl Drop for TestDir {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum HookPoint {
+  StagedEntry,
+  AfterMetadata,
   AfterEnumeration,
   BeforeAdmission,
   BeforeCollapsedEntry,
@@ -178,6 +180,7 @@ struct BlockingHook {
   entered: SyncSender<()>,
   release: Mutex<Receiver<()>>,
   blocked: AtomicBool,
+  staged_entries: AtomicU64,
   metadata_reads: AtomicU64,
   inode_insertions: AtomicU64,
   deadline_reached: AtomicBool,
@@ -193,6 +196,7 @@ impl BlockingHook {
         entered: entered_tx,
         release: Mutex::new(release_rx),
         blocked: AtomicBool::new(false),
+        staged_entries: AtomicU64::new(0),
         metadata_reads: AtomicU64::new(0),
         inode_insertions: AtomicU64::new(0),
         deadline_reached: AtomicBool::new(false),
@@ -211,6 +215,11 @@ impl BlockingHook {
 }
 
 impl TraversalHook for BlockingHook {
+  fn on_staged_entry(&self) {
+    self.staged_entries.fetch_add(1, Ordering::SeqCst);
+    self.block_once(HookPoint::StagedEntry);
+  }
+
   fn after_enumeration(&self, _path: &Path) {
     self.block_once(HookPoint::AfterEnumeration);
   }
@@ -229,6 +238,7 @@ impl TraversalHook for BlockingHook {
 
   fn after_metadata(&self, _path: &Path) {
     self.metadata_reads.fetch_add(1, Ordering::SeqCst);
+    self.block_once(HookPoint::AfterMetadata);
   }
 
   fn before_inode_mutation(&self, _path: &Path) {
@@ -242,6 +252,59 @@ impl TraversalHook for BlockingHook {
   fn deadline_reached(&self, _deadline: Instant) -> bool {
     self.deadline_reached.load(Ordering::SeqCst)
   }
+}
+
+#[test]
+fn r1_stops_during_directory_enumeration() {
+  let root = TestDir::new("stop-enumeration");
+  for n in 0..32 {
+    write(root.path.join(format!("file-{n}")), b"x").unwrap();
+  }
+  for deadline in [None, Some(Instant::now())] {
+    let options = options(&root);
+    let control = ScanControl::default();
+    let (hook, entered, release) = BlockingHook::new(HookPoint::StagedEntry);
+    let worker_hook = hook.clone();
+    let worker_control = control.clone();
+    let worker = thread::spawn(move || {
+      scan_directory_cooperative_with_hook(options, worker_control, deadline, worker_hook)
+    });
+    entered.recv().unwrap();
+    let expired = deadline.is_some();
+    if expired {
+      hook.deadline_reached.store(true, Ordering::SeqCst);
+    } else {
+      control.cancel();
+    }
+    release.send(()).unwrap();
+    let outcome = worker.join().unwrap();
+    assert!(if expired {
+      matches!(outcome, ScanOutcome::Deadline { .. })
+    } else {
+      matches!(outcome, ScanOutcome::Cancelled { .. })
+    });
+    assert_eq!(hook.staged_entries.load(Ordering::SeqCst), 1);
+  }
+}
+
+#[test]
+fn r1_cancelled_metadata_error_on_last_root_is_not_success() {
+  let root = TestDir::new("missing-last-root");
+  let mut options = options(&root);
+  options.directories = vec![root.path.join("missing")];
+  let control = ScanControl::default();
+  let (hook, entered, release) = BlockingHook::new(HookPoint::AfterMetadata);
+  let worker_control = control.clone();
+  let worker = thread::spawn(move || {
+    scan_directory_cooperative_with_hook(options, worker_control, None, hook)
+  });
+  entered.recv().unwrap();
+  control.cancel();
+  release.send(()).unwrap();
+  assert!(matches!(
+    worker.join().unwrap(),
+    ScanOutcome::Cancelled { .. }
+  ));
 }
 
 fn options(root: &TestDir) -> ScanOptions {

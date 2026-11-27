@@ -240,6 +240,7 @@ enum WalkOutcome<T> {
 }
 
 trait TraversalHook: Send + Sync {
+  fn on_staged_entry(&self) {}
   fn after_enumeration(&self, _path: &Path) {}
   fn before_admission(&self, _path: &Path) {}
   fn before_collapsed_entry(&self, _path: &Path) {}
@@ -359,7 +360,7 @@ impl WalkContext<'_> {
   )]
   fn stage_entries(
     &self,
-    entries: std::fs::ReadDir,
+    mut entries: std::fs::ReadDir,
   ) -> Option<(Vec<std::io::Result<std::fs::DirEntry>>, StageGuard<'_>)> {
     let mut staged = Vec::new();
     let mut guard = StageGuard {
@@ -367,7 +368,15 @@ impl WalkContext<'_> {
       bytes: 0,
     };
     let remaining = self.remaining_entries();
-    for entry in entries {
+    loop {
+      if self.should_stop() {
+        return None;
+      }
+      let Some(entry) = entries.next() else { break };
+      self.hook.on_staged_entry();
+      if self.should_stop() {
+        return None;
+      }
       if remaining.is_some_and(|n| staged.len() >= n) {
         self.control.budget_exhausted.store(true, Ordering::Release);
         return None;
@@ -496,10 +505,18 @@ fn scan_directory_cooperative_inner(
       WalkOutcome::Completed(root) => roots.push(root),
       WalkOutcome::Skipped => {}
       WalkOutcome::Cancelled => return context.stopped_outcome(),
-      WalkOutcome::Failed(error) => return ScanTraversalOutcome::Failed(error),
+      WalkOutcome::Failed(error) => {
+        if context.should_stop() {
+          return context.stopped_outcome();
+        }
+        return ScanTraversalOutcome::Failed(error);
+      }
     }
   }
 
+  if context.should_stop() {
+    return context.stopped_outcome();
+  }
   ScanTraversalOutcome::Completed {
     roots,
     progress: control.progress(),
@@ -567,6 +584,9 @@ fn scan_path(
     .ok()
     .and_then(|metadata| effective_metadata(path, metadata, options.follow_symlinks));
   context.hook.after_metadata(path);
+  if context.should_stop() {
+    return WalkOutcome::Cancelled;
+  }
   let metadata = match metadata_result {
     Some(metadata) => metadata,
     None => {
@@ -574,9 +594,6 @@ fn scan_path(
       return WalkOutcome::Skipped;
     }
   };
-  if context.should_stop() {
-    return WalkOutcome::Cancelled;
-  }
   let own_size = match unique_allocated_size_cooperative(path, &metadata, context) {
     WalkOutcome::Completed(size) => size,
     WalkOutcome::Skipped => {
@@ -631,7 +648,11 @@ fn scan_path(
     });
   }
 
-  let children = match std::fs::read_dir(path) {
+  let entries = std::fs::read_dir(path);
+  if context.should_stop() {
+    return WalkOutcome::Cancelled;
+  }
+  let children = match entries {
     Ok(entries) => {
       let Some((entries, _staging)) = context.stage_entries(entries) else {
         return WalkOutcome::Cancelled;
@@ -770,6 +791,9 @@ fn summarize_path_cooperative(path: &Path, context: &WalkContext<'_>) -> WalkOut
     .ok()
     .and_then(|metadata| effective_metadata(path, metadata, follow_symlinks));
   context.hook.after_metadata(path);
+  if context.should_stop() {
+    return WalkOutcome::Cancelled;
+  }
   let metadata = match metadata_result {
     Some(metadata) => metadata,
     None => {
@@ -777,9 +801,6 @@ fn summarize_path_cooperative(path: &Path, context: &WalkContext<'_>) -> WalkOut
       return WalkOutcome::Skipped;
     }
   };
-  if context.should_stop() {
-    return WalkOutcome::Cancelled;
-  }
   let own_size = match unique_allocated_size_cooperative(path, &metadata, context) {
     WalkOutcome::Completed(size) => size,
     WalkOutcome::Skipped => {
@@ -880,7 +901,11 @@ fn summarize_dir_children_cooperative(path: &Path, context: &WalkContext<'_>) ->
   if context.should_stop() {
     return WalkOutcome::Cancelled;
   }
-  let (entries, _staging) = match std::fs::read_dir(path) {
+  let entries = std::fs::read_dir(path);
+  if context.should_stop() {
+    return WalkOutcome::Cancelled;
+  }
+  let (entries, _staging) = match entries {
     Ok(entries) => match context.stage_entries(entries) {
       Some(staged) => staged,
       None => return WalkOutcome::Cancelled,
