@@ -15,7 +15,7 @@ use kuntu_core::{
   CandidateProvider, MetadataIndex, SearchConfig, SearchEngineCore, SearchQuery, SearchResult,
 };
 use kuntu_daemon::{serve, DaemonConfig};
-use kuntu_index::KuntuIndex;
+use kuntu_index::{KuntuIndex, StoreDiagnostics};
 use kuntu_provider_spotlight::SpotlightProvider;
 use kuntu_store::{Home, StoreMode};
 use kuntu_watcher::{run_polling_watch, WatchOptions};
@@ -83,8 +83,8 @@ fn run(raw_args: Vec<String>) -> Result<String, String> {
           Ok(format!("removed={count}"))
         }
         "doctor" => {
-          let index = KuntuIndex::open_shared(home, true, "cli").map_err(|e| e.to_string())?;
-          index.doctor().map_err(|e| e.to_string())
+          let diagnostics = StoreDiagnostics::open(home).map_err(|e| e.to_string())?;
+          diagnostics.quick_check().map_err(|e| e.to_string())
         }
         "import" => {
           let mut index = KuntuIndex::open_shared(home, false, "cli").map_err(|e| e.to_string())?;
@@ -232,13 +232,11 @@ fn run_index_command(
 ) -> Result<String, String> {
   let path = db_path.ok_or_else(|| "--db is required for index commands".to_string())?;
   let mut index = open_cli_index(path, false, store_mode).map_err(|err| err.to_string())?;
-  if index.is_shared() {
+  if index.is_shared() && !matches!(command, IndexCommand::Status) {
     for root in &config.roots {
       index.register_root(root).map_err(|e| e.to_string())?;
     }
-    if !matches!(command, IndexCommand::Status)
-      && !index.acquire_writer().map_err(|e| e.to_string())?
-    {
+    if !index.acquire_writer().map_err(|e| e.to_string())? {
       let kind = match command {
         IndexCommand::Rebuild => "rebuild",
         IndexCommand::Refresh => "refresh",
@@ -264,7 +262,7 @@ fn run_index_command(
     }
     IndexCommand::Status => {
       let (status, states): (Vec<_>, Vec<_>) = index
-        .status_with_phase(None)
+        .status_with_phase((!config.roots.is_empty()).then_some(&config.roots))
         .map_err(|err| err.to_string())?
         .into_iter()
         .map(|(root, phase)| {

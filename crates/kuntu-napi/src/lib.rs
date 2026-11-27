@@ -762,8 +762,14 @@ mod tests {
       "native read cache pinned the corrupt epoch after diagnosis"
     );
     let rebuilt = KuntuIndex::open_shared(home.clone(), false, "client").unwrap();
-    assert_eq!(rebuilt.doctor().unwrap(), "ok");
     drop(rebuilt);
+    assert_eq!(
+      kuntu_index::StoreDiagnostics::open(home.clone())
+        .unwrap()
+        .quick_check()
+        .unwrap(),
+      "ok"
+    );
     let status = with_reader(
       &client.db_path,
       false,

@@ -2,6 +2,33 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Barrier};
+
+struct SharedReadProbe {
+  remaining: usize,
+  at_limit: Box<dyn FnOnce()>,
+}
+
+thread_local! {
+  static SHARED_READ_PROBE: std::cell::RefCell<Option<SharedReadProbe>> = const {
+    std::cell::RefCell::new(None)
+  };
+}
+
+pub(crate) fn on_shared_read_progress() {
+  let ready = SHARED_READ_PROBE.with_borrow_mut(|probe| {
+    let active = probe.as_mut()?;
+    active.remaining -= 1;
+    if active.remaining == 0 {
+      probe.take()
+    } else {
+      None
+    }
+  });
+  if let Some(probe) = ready {
+    (probe.at_limit)();
+  }
+}
+
 fn home(name: &str) -> Home {
   home_at(
     name,
@@ -53,7 +80,7 @@ fn two_concurrent_first_opens_publish_one_random_identity() {
         b.wait();
         let h = Home::open(&p).unwrap();
         let i = KuntuIndex::open_shared(h.clone(), false, "a").unwrap();
-        assert_eq!(i.doctor().unwrap(), "ok");
+        assert_eq!(i.store_quick_check().unwrap(), "ok");
         h.id().unwrap()
       })
     })
@@ -86,7 +113,7 @@ fn actual_opens_enforce_skew_before_wal_and_old_writer_steps_down() {
   drop(old);
   let mut new = KuntuIndex::open_shared(h.clone(), false, "new").unwrap();
   assert!(new.acquire_writer().unwrap());
-  assert_eq!(reader.doctor().unwrap(), "ok");
+  assert_eq!(reader.store_quick_check().unwrap(), "ok");
   let old = KuntuIndex::open_shared_minor(h.clone(), false, "old", 0).unwrap();
   assert_eq!(old.access(), Access::ReadOnly);
   assert!(matches!(
@@ -211,11 +238,11 @@ fn restart_uses_fresh_generation_stale_completion_is_rejected_and_building_is_re
 #[test]
 fn batch_generation_is_atomic_and_readers_observe_data_version() {
   let (h, c, i) = fixture();
-  let r = KuntuIndex::open_shared(h, true, "strict").unwrap();
+  let r = StoreDiagnostics::open(h).unwrap();
   r.poll_changes().unwrap();
-  let before = r.generation_probe().unwrap();
+  let before = r.generation().unwrap();
   i.register_root(&c.roots[0]).unwrap();
-  assert!(r.generation_probe().unwrap() > before);
+  assert!(r.generation().unwrap() > before);
   assert!(r.poll_changes().unwrap());
   assert!(!r.poll_changes().unwrap());
 }
@@ -288,7 +315,7 @@ fn opened_directory_survives_path_swap_and_sidecars_are_private() {
   std::os::unix::fs::symlink(&moved, &original).unwrap();
   assert!(Home::open(&original).is_err());
   let r = KuntuIndex::open_shared(h, true, "strict").unwrap();
-  assert_eq!(r.doctor().unwrap(), "ok");
+  assert_eq!(r.store_quick_check().unwrap(), "ok");
   for name in ["index.v3.db", "index.v3.db-wal", "index.v3.db-shm"] {
     assert_eq!(
       std::fs::metadata(moved.join(name))
@@ -653,8 +680,18 @@ fn r2_shared_diagnostics_ignore_foreign_first_population() {
     reader.count_entries().unwrap()
   );
   assert!(reader.count_entries().unwrap() > 0);
-  assert!(reader.generation_probe().is_err());
-  assert!(reader.poll_changes().is_err());
+  assert!(matches!(
+    reader.generation_probe(),
+    Err(IndexError::ConsumerDiagnosticsUnavailable)
+  ));
+  assert!(matches!(
+    reader.poll_changes(),
+    Err(IndexError::ConsumerDiagnosticsUnavailable)
+  ));
+  assert!(matches!(
+    reader.doctor(),
+    Err(IndexError::ConsumerDiagnosticsUnavailable)
+  ));
   other.register_root(&SearchRoot::new(foreign_path)).unwrap();
   assert!(reader.generation_probe().is_err());
   assert!(reader.poll_changes().is_err());
@@ -696,7 +733,47 @@ fn r2_shared_query_obeys_request_deadline_on_dense_foreign_miss() {
     Arc::new(std::sync::atomic::AtomicBool::new(false)),
     Some(std::time::Instant::now()),
   );
-  assert!(reader.search_with_metrics(&allowed, &query).is_err());
+  assert!(matches!(
+    reader.search_with_metrics(&allowed, &query),
+    Err(IndexError::ReadDeadlineExceeded)
+  ));
+
+  use std::sync::atomic::{AtomicBool, Ordering};
+  use std::sync::mpsc::sync_channel;
+  use std::time::Duration;
+  let cancel = Arc::new(AtomicBool::new(false));
+  let worker_cancel = cancel.clone();
+  let (scanning, started) = sync_channel(1);
+  let (resume, release) = sync_channel(1);
+  let (finished, outcome) = sync_channel(1);
+  let worker = std::thread::spawn(move || {
+    reader.set_operation_control(worker_cancel, None);
+    // Metadata and scope preparation use only a few hundred VM steps for
+    // this fixture. This barrier is reached while scanning the dense range.
+    SHARED_READ_PROBE.with_borrow_mut(|probe| {
+      *probe = Some(SharedReadProbe {
+        remaining: 32,
+        at_limit: Box::new(move || {
+          scanning.send(()).unwrap();
+          release.recv_timeout(Duration::from_secs(2)).unwrap();
+        }),
+      });
+    });
+    let interrupted = reader.search_with_metrics(&allowed, &query);
+    finished.send(interrupted).unwrap();
+    reader.set_operation_control(Arc::new(AtomicBool::new(false)), None);
+    reader.search_with_metrics(&allowed, &query).unwrap()
+  });
+  started.recv_timeout(Duration::from_secs(2)).unwrap();
+  writer.begin_scan(foreign).unwrap();
+  assert_eq!(other.root_state_name(&foreign_path).unwrap(), "building");
+  cancel.store(true, Ordering::Release);
+  resume.send(()).unwrap();
+  assert!(matches!(
+    outcome.recv_timeout(Duration::from_millis(500)).unwrap(),
+    Err(IndexError::Cancelled)
+  ));
+  assert_eq!(worker.join().unwrap(), baseline);
 }
 
 #[test]
@@ -770,7 +847,7 @@ fn restart_recovery_waits_for_live_holder_then_resumes_persisted_generation() {
     .query_row("SELECT id FROM roots", [], |r| r.get(0))
     .unwrap();
   let gen = i.begin_scan(id).unwrap();
-  let before = i.generation_probe().unwrap();
+  let before = i.store_generation().unwrap();
   let service = WriterService::start(h.clone());
   let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
   while !service.is_started() {
@@ -778,7 +855,7 @@ fn restart_recovery_waits_for_live_holder_then_resumes_persisted_generation() {
     std::thread::yield_now();
   }
   assert!(!service.is_holder());
-  assert_eq!(i.generation_probe().unwrap(), before);
+  assert_eq!(i.store_generation().unwrap(), before);
   assert_eq!(i.root_state_name(&c.roots[0].path).unwrap(), "building");
   drop(service);
   drop(i);
@@ -880,7 +957,7 @@ fn realistic_fixture_reverse_delete_cost_and_size_gate() {
       .unwrap();
     assert_eq!(left, 0);
   }
-  assert_eq!(i.doctor().unwrap(), "ok");
+  assert_eq!(i.store_quick_check().unwrap(), "ok");
   eprintln!(
     "REVERSE_DELETE rows={rows} database_bytes={bytes} deleted={deleted} elapsed_ms={ms:.3} batches={batches} inspected={inspected} max_call_ms={max_ms:.3}"
   );
@@ -1552,7 +1629,7 @@ fn late_entries_corruption_waits_for_cached_readers_then_quarantines() {
   drop(idle);
   let recovered = KuntuIndex::open_shared(h.clone(), false, "strict").unwrap();
   assert_eq!(recovered.count_entries().unwrap(), 0);
-  assert_eq!(recovered.doctor().unwrap(), "ok");
+  assert_eq!(recovered.store_quick_check().unwrap(), "ok");
   assert!(has_quarantined_members(&h));
   assert!(!h.exists("revalidate-3").unwrap());
 }
@@ -1590,7 +1667,7 @@ fn late_scan_corruption_releases_service_capabilities_and_recovers() {
   drop(service);
   let recovered = KuntuIndex::open_shared(h, false, "strict").unwrap();
   assert_eq!(recovered.count_entries().unwrap(), 0);
-  assert_eq!(recovered.doctor().unwrap(), "ok");
+  assert_eq!(recovered.store_quick_check().unwrap(), "ok");
   assert!(recovered
     .home
     .as_ref()
@@ -1635,7 +1712,7 @@ fn late_revalidation_operational_errors_preserve_database_members() {
     assert!(h.lock("indexer.lock", false).unwrap().is_some());
     assert!(h.lock("epoch-3.lock", false).unwrap().is_some());
     let recovered = KuntuIndex::open_shared(h.clone(), false, "strict").unwrap();
-    assert_eq!(recovered.doctor().unwrap(), "ok");
+    assert_eq!(recovered.store_quick_check().unwrap(), "ok");
     assert!(has_quarantined_members(&h));
   }
 }

@@ -302,7 +302,7 @@ fn handle_request(
             }).collect::<Vec<_>>()
         }),
       ),
-      Err(err) => json_response(500, json!({ "error": err.to_string() })),
+      Err(err) => index_read_error(err),
     },
     ("POST", "/search") => match parse_json::<SearchRequest>(&request.body) {
       Ok(search) => {
@@ -328,7 +328,7 @@ fn handle_request(
                 "results": outcome.results.into_iter().map(SearchResultDto::from).collect::<Vec<_>>()
             }),
           ),
-          Err(err) => json_response(500, json!({ "error": err.to_string() })),
+          Err(err) => index_read_error(err),
         }
       }
       Err(err) => json_response(400, json!({ "error": err.message })),
@@ -508,6 +508,8 @@ fn write_http_response_until(
     400 => "Bad Request",
     404 => "Not Found",
     500 => "Internal Server Error",
+    503 => "Service Unavailable",
+    504 => "Gateway Timeout",
     _ => "OK",
   };
   let text = format!(
@@ -613,6 +615,15 @@ fn addr_is_loopback(addr: &str) -> bool {
   addr
     .split_once(':')
     .is_some_and(|(host, _port)| host == "localhost")
+}
+
+fn index_read_error(error: kuntu_index::IndexError) -> HttpResponse {
+  let status = match error {
+    kuntu_index::IndexError::ReadDeadlineExceeded => 504,
+    kuntu_index::IndexError::ReadBudgetExceeded | kuntu_index::IndexError::Cancelled => 503,
+    _ => 500,
+  };
+  json_response(status, json!({ "error": error.to_string() }))
 }
 
 fn json_response(status: u16, value: serde_json::Value) -> HttpResponse {

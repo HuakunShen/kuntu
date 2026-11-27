@@ -161,7 +161,7 @@ fn parse_index(args: &[String]) -> Result<ParsedArgs, String> {
     }
     "status" => {
       parsed.require_db()?;
-      (Vec::new(), IndexCommand::Status)
+      (std::mem::take(&mut parsed.roots), IndexCommand::Status)
     }
     unknown => return Err(format!("unknown index command: {unknown}")),
   };

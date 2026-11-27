@@ -22,6 +22,32 @@ pub enum Access {
   ReadOnly,
   ReadWrite,
 }
+
+/// Store-wide local maintenance. Opening it requires an explicit store home
+/// and does not expose a consumer search or indexing handle.
+pub struct StoreDiagnostics(KuntuIndex);
+
+impl StoreDiagnostics {
+  pub fn open(home: Home) -> Result<Self> {
+    Self::open_minor(home, BUILD_MINOR)
+  }
+
+  pub fn open_minor(home: Home, minor: i64) -> Result<Self> {
+    KuntuIndex::open_shared_minor(home, true, "store-diagnostics", minor).map(Self)
+  }
+
+  pub fn generation(&self) -> Result<i64> {
+    self.0.store_generation()
+  }
+
+  pub fn poll_changes(&self) -> Result<bool> {
+    self.0.store_poll_changes()
+  }
+
+  pub fn quick_check(&self) -> Result<String> {
+    self.0.store_quick_check()
+  }
+}
 pub fn fault(point: &str) {
   if std::env::var("KUNTU_FAULT").ok().as_deref() == Some(point) {
     if let Ok(marker) = std::env::var("KUNTU_FAULT_MARKER") {
@@ -907,6 +933,11 @@ impl KuntuIndex {
     Ok(snapshot)
   }
   pub fn generation_probe(&self) -> Result<i64> {
+    self.require_private_diagnostics()?;
+    self.store_generation()
+  }
+
+  pub(crate) fn store_generation(&self) -> Result<i64> {
     self.checked(|| {
       self.recheck_read_access()?;
       Ok(
@@ -920,41 +951,46 @@ impl KuntuIndex {
     })
   }
   pub fn point_probe(&self) -> Result<i64> {
-    self.entry_metric("COALESCE(MAX(e.id),0)", "e.id=1")
+    self.entry_metric("COALESCE(MAX(e.id),0)", "e.id=1", 1)
   }
   pub fn range_probe(&self) -> Result<i64> {
-    self.entry_metric("count(*)", "e.id>=1 AND e.id<101")
+    self.entry_metric("count(*)", "e.id>=1 AND e.id<101", 100)
   }
   pub fn count_entries(&self) -> Result<i64> {
-    self.entry_metric("count(*)", "1")
+    self.entry_metric("count(*)", "1", -1)
   }
 
-  fn entry_metric(&self, aggregate: &str, predicate: &str) -> Result<i64> {
+  fn entry_metric(&self, aggregate: &str, predicate: &str, shared_limit: i64) -> Result<i64> {
     self.checked(|| {
-      self.recheck_read_access()?;
-      let base = format!("SELECT {aggregate} FROM entries e");
-      if self.shared {
-        let sql = format!(
-          "{base} JOIN root_consumers m ON m.root_id=e.root_id AND m.consumer=?1
-           WHERE ({predicate}) AND {SHARED_ENTRY_VISIBILITY}"
-        );
-        Ok(
-          self
-            .conn
-            .raw
-            .prepare_cached(&sql)?
-            .query_row(params![self.consumer], |r| r.get(0))?,
-        )
-      } else {
-        let sql = format!("{base} WHERE {predicate}");
-        Ok(
-          self
-            .conn
-            .raw
-            .prepare_cached(&sql)?
-            .query_row([], |r| r.get(0))?,
-        )
-      }
+      self.with_read_budget(|_| {
+        self.recheck_read_access()?;
+        let base = format!("SELECT {aggregate} FROM entries e");
+        if self.shared {
+          let sql = format!(
+            "SELECT count(*) FROM (
+             SELECT 1 FROM root_consumers m
+             JOIN entries e ON e.root_id=m.root_id
+             WHERE m.consumer=?1 AND {SHARED_ENTRY_VISIBILITY} LIMIT ?2
+           )"
+          );
+          Ok(
+            self
+              .conn
+              .raw
+              .prepare_cached(&sql)?
+              .query_row(params![self.consumer, shared_limit], |r| r.get(0))?,
+          )
+        } else {
+          let sql = format!("{base} WHERE {predicate}");
+          Ok(
+            self
+              .conn
+              .raw
+              .prepare_cached(&sql)?
+              .query_row([], |r| r.get(0))?,
+          )
+        }
+      })
     })
   }
   pub fn recheck_read_access(&self) -> Result<()> {
@@ -1013,6 +1049,11 @@ impl KuntuIndex {
     })
   }
   pub fn doctor(&self) -> Result<String> {
+    self.require_private_diagnostics()?;
+    self.store_quick_check()
+  }
+
+  pub(crate) fn store_quick_check(&self) -> Result<String> {
     self.checked(|| {
       self.recheck_read_access()?;
       Ok(
@@ -1024,6 +1065,19 @@ impl KuntuIndex {
     })
   }
   pub fn poll_changes(&self) -> Result<bool> {
+    self.require_private_diagnostics()?;
+    self.store_poll_changes()
+  }
+
+  fn require_private_diagnostics(&self) -> Result<()> {
+    if self.shared {
+      self.recheck_read_access()?;
+      return Err(IndexError::ConsumerDiagnosticsUnavailable);
+    }
+    Ok(())
+  }
+
+  fn store_poll_changes(&self) -> Result<bool> {
     self.checked(|| {
       self.recheck_read_access()?;
       let version = self

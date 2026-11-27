@@ -99,16 +99,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
       println!(
         "entries={} generation={} check={}",
         s.entries,
-        index.generation_probe()?,
-        index.doctor()?
+        kuntu_index::StoreDiagnostics::open_minor(home.clone(), minor)?.generation()?,
+        kuntu_index::StoreDiagnostics::open_minor(home.clone(), minor)?.quick_check()?
       );
     }
     "inspect" => {
       println!(
         "entries={} generation={} check={} access={:?}",
         index.count_entries()?,
-        index.generation_probe()?,
-        index.doctor()?,
+        kuntu_index::StoreDiagnostics::open_minor(home.clone(), minor)?.generation()?,
+        kuntu_index::StoreDiagnostics::open_minor(home.clone(), minor)?.quick_check()?,
         index.access()
       );
     }
@@ -134,7 +134,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
       // Returning drops the lease while the exec child is still alive.
     }
     "skew-reader" => {
-      println!("access={:?} check={}", index.access(), index.doctor()?);
+      println!(
+        "access={:?} check={}",
+        index.access(),
+        kuntu_index::StoreDiagnostics::open_minor(home.clone(), minor)?.quick_check()?
+      );
     }
     "skew-writer" => {
       let acquired = index.acquire_writer()?;

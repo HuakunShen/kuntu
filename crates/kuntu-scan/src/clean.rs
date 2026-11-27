@@ -25,7 +25,7 @@ pub struct CandidateOptions {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CleanupCandidate {
-  #[serde(serialize_with = "crate::wire_path::serialize")]
+  /// Executable target. Serialization rejects non-Unicode paths.
   pub path: PathBuf,
   pub size: u64,
   pub reason: String,
@@ -35,7 +35,7 @@ pub struct CleanupCandidate {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemovalEntry {
-  #[serde(serialize_with = "crate::wire_path::serialize")]
+  /// Executable target, serialized only when the path can round-trip.
   pub path: PathBuf,
   pub size: u64,
   pub reason: String,

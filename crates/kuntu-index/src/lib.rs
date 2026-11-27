@@ -12,10 +12,11 @@ use kuntu_crawler::CrawlOptions;
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter};
 mod engine;
+mod read_budget;
 mod shared;
 use kuntu_store::{Home, ReaderGuard};
 mod walk;
-pub use shared::{Access, WriterService};
+pub use shared::{Access, StoreDiagnostics, WriterService};
 
 pub type RebuildStats = IndexRebuildStats;
 pub type RefreshStats = IndexRefreshStats;
@@ -54,6 +55,9 @@ pub enum IndexError {
   EmptyScope,
   StaleScan,
   Cancelled,
+  ReadDeadlineExceeded,
+  ReadBudgetExceeded,
+  ConsumerDiagnosticsUnavailable,
   RecreateFailed(Box<IndexError>),
   UnrecognizedDatabase { path: PathBuf },
 }
@@ -64,7 +68,10 @@ impl std::fmt::Display for IndexError {
       IndexError::ReadOnly => write!(formatter,"Store is read-only."),
       IndexError::LeaseRequired => write!(formatter,"An owned writer lease is required."),
       IndexError::EmptyScope => write!(formatter,"Search scope must be non-empty."),
-      IndexError::Cancelled => write!(formatter,"The scan was cancelled; its root remains recoverable."),
+      IndexError::Cancelled => write!(formatter,"The operation was cancelled."),
+      IndexError::ReadDeadlineExceeded => write!(formatter,"The shared read deadline expired."),
+      IndexError::ReadBudgetExceeded => write!(formatter,"The shared read exceeded its SQLite work budget."),
+      IndexError::ConsumerDiagnosticsUnavailable => write!(formatter,"Store-wide diagnostics require a local store diagnostics handle."),
       IndexError::StaleScan => write!(formatter,"Scan generation or consumer policy changed."),
       IndexError::Engine(error) => write!(formatter, "index engine error: {error}"),
       IndexError::Io(error) => write!(formatter, "index io error: {error}"),
@@ -480,11 +487,12 @@ impl KuntuIndex {
     options: SearchOptions,
   ) -> Result<IndexedSearchOutcome> {
     self.checked(|| {
-      self.recheck_read_access()?;
       if !config.roots.iter().any(|r| r.enabled) {
+        self.recheck_read_access()?;
         return Err(IndexError::EmptyScope);
       }
       if let Some(legacy) = &self.legacy {
+        self.recheck_read_access()?;
         let o = legacy
           .search_with_options(
             config,
@@ -532,229 +540,236 @@ impl KuntuIndex {
         return Err(IndexError::RecreateRequired);
       }
       let read_view = self.conn.raw.unchecked_transaction()?;
-      self.recheck_read_access()?;
-      let configured = block_on(root_ids_for_config(&self.conn, config))?;
-      let root_ids = configured
-        .into_iter()
-        .filter(|id| requested.is_none_or(|scope| scope.ids().contains(id)))
-        .collect::<Vec<_>>();
-      let budget = options.fetch_budget.clamp(1, MAX_KFS_CANDIDATE_ROWS);
-      self.poll_changes()?;
-      let scope = block_on(CandidateScope::load(
-        &self.conn,
-        &root_ids,
-        query,
-        &self.consumer,
-        self.shared,
-      ))?;
-      if scope.allowed_roots.is_empty() {
-        return Err(IndexError::EmptyScope);
-      }
-      let shared_postings = self.shared.then(|| SharedPostingScope {
-        consumer: &self.consumer,
-        root_ids: serde_json::json!(scope.allowed_roots).to_string(),
-      });
-      let outcome: Result<_> = block_on(async {
-        let empty = IndexedSearchOutcome {
-          candidate_count: 0,
-          results: Vec::new(),
-          truncated: false,
-          coverage: if self.has_building(&scope.allowed_roots)? {
-            CandidateCoverage::Building
-          } else {
-            CandidateCoverage::Complete
-          },
-        };
-        if !query.include_files && !query.include_directories {
-          return Ok(empty);
+      let outcome = self.with_read_budget(|checkpoint| {
+        self.recheck_read_access()?;
+        let configured = block_on(root_ids_for_config(&self.conn, config))?;
+        let root_ids = configured
+          .into_iter()
+          .filter(|id| requested.is_none_or(|scope| scope.ids().contains(id)))
+          .collect::<Vec<_>>();
+        let budget = options.fetch_budget.clamp(1, MAX_KFS_CANDIDATE_ROWS);
+        let scope = block_on(CandidateScope::load(
+          &self.conn,
+          &root_ids,
+          query,
+          &self.consumer,
+          self.shared,
+        ))?;
+        if scope.allowed_roots.is_empty() {
+          return Err(IndexError::EmptyScope);
         }
-        let query_terms = tokenize(&query.query);
-        if query_terms.is_empty() {
-          // A term-less or fully-unknown query is a miss: it returns an empty
-          // complete result and never falls back to scanning the whole root.
-          return Ok(empty);
-        }
-
-        // Stage 1: posting lists, one range seek per unique token.
-        //
-        // A token's list is cheap to load, but two broad tokens cannot be
-        // intersected by capping each list (a selective token plus a common one
-        // would silently lose rows: the common list is cut at the work bound and
-        // most of the selective token's rows fall outside it). Instead the
-        // smallest *complete* list drives the search: its entries are fetched
-        // and every other token is verified against the row's own path, which is
-        // exactly the predicate the terms table encodes. Only when every token
-        // is too broad to load completely are the capped lists intersected, and
-        // the result is then reported as truncated.
-        let postings_started = std::time::Instant::now();
-        let unique_terms: std::collections::BTreeSet<String> = query_terms.into_iter().collect();
-
-        let mut lists: Vec<(String, TokenPostings)> = Vec::new();
-        for term in &unique_terms {
-          let postings = load_postings(
-            &self.conn,
-            term,
-            DRIVER_PROBE_ROWS,
-            usize::MAX,
-            shared_postings.as_ref(),
-          )
-          .await?;
-          if postings.complete && postings.ids.is_empty() {
-            // A token that matches nothing ends the search: empty and complete.
+        let shared_postings = self.shared.then(|| SharedPostingScope {
+          consumer: &self.consumer,
+          root_ids: serde_json::json!(scope.allowed_roots).to_string(),
+        });
+        block_on(async {
+          let empty = IndexedSearchOutcome {
+            candidate_count: 0,
+            results: Vec::new(),
+            truncated: false,
+            coverage: if self.has_building(&scope.allowed_roots)? {
+              CandidateCoverage::Building
+            } else {
+              CandidateCoverage::Complete
+            },
+          };
+          if !query.include_files && !query.include_directories {
             return Ok(empty);
           }
-          lists.push((term.clone(), postings));
-        }
-        let mut driver = smallest_complete(&lists);
-        if driver.is_none() {
-          lists.clear();
+          let query_terms = tokenize(&query.query);
+          if query_terms.is_empty() {
+            // A term-less or fully-unknown query is a miss: it returns an empty
+            // complete result and never falls back to scanning the whole root.
+            return Ok(empty);
+          }
+
+          // Stage 1: posting lists, one range seek per unique token.
+          //
+          // A token's list is cheap to load, but two broad tokens cannot be
+          // intersected by capping each list (a selective token plus a common one
+          // would silently lose rows: the common list is cut at the work bound and
+          // most of the selective token's rows fall outside it). Instead the
+          // smallest *complete* list drives the search: its entries are fetched
+          // and every other token is verified against the row's own path, which is
+          // exactly the predicate the terms table encodes. Only when every token
+          // is too broad to load completely are the capped lists intersected, and
+          // the result is then reported as truncated.
+          let postings_started = std::time::Instant::now();
+          let unique_terms: std::collections::BTreeSet<String> = query_terms.into_iter().collect();
+
+          let mut lists: Vec<(String, TokenPostings)> = Vec::new();
           for term in &unique_terms {
+            checkpoint()?;
             let postings = load_postings(
               &self.conn,
               term,
-              MAX_KFS_CANDIDATE_ROWS * 3,
-              MAX_KFS_CANDIDATE_ROWS,
+              DRIVER_PROBE_ROWS,
+              usize::MAX,
               shared_postings.as_ref(),
             )
             .await?;
+            if postings.complete && postings.ids.is_empty() {
+              // A token that matches nothing ends the search: empty and complete.
+              return Ok(empty);
+            }
             lists.push((term.clone(), postings));
           }
-          driver = smallest_complete(&lists);
-        }
-        let (id_list, verify_tokens, any_token_saturated): (Vec<i64>, Vec<String>, bool) =
-          match driver {
-            Some(position) => {
-              let verify_tokens = lists
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| *index != position)
-                .map(|(_, (term, _))| term.clone())
-                .collect();
-              (rank_ids(&[&lists[position].1.ids]), verify_tokens, false)
+          let mut driver = smallest_complete(&lists);
+          if driver.is_none() {
+            lists.clear();
+            for term in &unique_terms {
+              checkpoint()?;
+              let postings = load_postings(
+                &self.conn,
+                term,
+                MAX_KFS_CANDIDATE_ROWS * 3,
+                MAX_KFS_CANDIDATE_ROWS,
+                shared_postings.as_ref(),
+              )
+              .await?;
+              lists.push((term.clone(), postings));
             }
-            None => {
-              let id_maps: Vec<&dyn PostingMap> = lists
-                .iter()
-                .map(|(_, postings)| &postings.ids as &dyn PostingMap)
-                .collect();
-              (rank_ids(&id_maps), Vec::new(), true)
-            }
+            driver = smallest_complete(&lists);
+          }
+          let (id_list, verify_tokens, any_token_saturated): (Vec<i64>, Vec<String>, bool) =
+            match driver {
+              Some(position) => {
+                let verify_tokens = lists
+                  .iter()
+                  .enumerate()
+                  .filter(|(index, _)| *index != position)
+                  .map(|(_, (term, _))| term.clone())
+                  .collect();
+                (rank_ids(&[&lists[position].1.ids]), verify_tokens, false)
+              }
+              None => {
+                let id_maps: Vec<&dyn PostingMap> = lists
+                  .iter()
+                  .map(|(_, postings)| &postings.ids as &dyn PostingMap)
+                  .collect();
+                (rank_ids(&id_maps), Vec::new(), true)
+              }
+            };
+          let mut profile = SearchProfile {
+            postings_ns: postings_started.elapsed().as_nanos(),
+            ..SearchProfile::default()
           };
-        let mut profile = SearchProfile {
-          postings_ns: postings_started.elapsed().as_nanos(),
-          ..SearchProfile::default()
-        };
-        let fetch_started = std::time::Instant::now();
-        // Stage 2: load the candidate rows by id and filter in Rust.
-        //
-        // The fetch statement carries no predicate at all. turso's planner turns
-        // any indexed predicate beside the id list (root_id, extension) into a
-        // scan of that index, which costs a whole-root scan per batch; the bare
-        // `id IN (...)` is a rowid seek. Scope, kind, extension and policy are
-        // therefore applied to each fetched row before it can become a
-        // candidate, so nothing outside the configured scope or policy is ever
-        // ranked, and the budget counts only admitted rows.
-        let mut candidates: Vec<CandidateRow> = Vec::new();
-        let mut examined = 0usize;
-        let mut shared_budget_truncated = false;
-        'chunks: for chunk in id_list.chunks(FETCH_CHUNK_IDS) {
-          let mut admitted: HashMap<i64, CandidateRow> = HashMap::with_capacity(chunk.len());
-          for entry in fetch_entries_by_id(&self.conn, chunk).await? {
-            if !verify_tokens.is_empty()
-              && !verify_candidate_tokens(&self.conn, entry.id, &entry.path, &verify_tokens).await?
-            {
-              continue;
-            }
-            let id = entry.id;
-            if let Some(candidate) = scope.admit(query, entry) {
-              admitted.insert(id, candidate);
-            }
-          }
-          for id in chunk {
-            examined += 1;
-            if let Some(candidate) = admitted.remove(id) {
-              if candidates.len() == budget {
-                shared_budget_truncated = true;
-                break 'chunks;
+          let fetch_started = std::time::Instant::now();
+          // Stage 2: load the candidate rows by id and filter in Rust.
+          //
+          // The fetch statement carries no predicate at all. turso's planner turns
+          // any indexed predicate beside the id list (root_id, extension) into a
+          // scan of that index, which costs a whole-root scan per batch; the bare
+          // `id IN (...)` is a rowid seek. Scope, kind, extension and policy are
+          // therefore applied to each fetched row before it can become a
+          // candidate, so nothing outside the configured scope or policy is ever
+          // ranked, and the budget counts only admitted rows.
+          let mut candidates: Vec<CandidateRow> = Vec::new();
+          let mut examined = 0usize;
+          let mut shared_budget_truncated = false;
+          'chunks: for chunk in id_list.chunks(FETCH_CHUNK_IDS) {
+            checkpoint()?;
+            let mut admitted: HashMap<i64, CandidateRow> = HashMap::with_capacity(chunk.len());
+            for entry in fetch_entries_by_id(&self.conn, chunk).await? {
+              if !verify_tokens.is_empty()
+                && !verify_candidate_tokens(&self.conn, entry.id, &entry.path, &verify_tokens)
+                  .await?
+              {
+                continue;
               }
-              candidates.push(candidate);
-              if !self.shared && candidates.len() == budget {
-                break 'chunks;
+              let id = entry.id;
+              if let Some(candidate) = scope.admit(query, entry) {
+                admitted.insert(id, candidate);
               }
             }
+            for id in chunk {
+              examined += 1;
+              if let Some(candidate) = admitted.remove(id) {
+                if candidates.len() == budget {
+                  shared_budget_truncated = true;
+                  break 'chunks;
+                }
+                candidates.push(candidate);
+                if !self.shared && candidates.len() == budget {
+                  break 'chunks;
+                }
+              }
+            }
           }
-        }
-        // Shared coverage needs a further eligible candidate. Private v3
-        // preserves the established budget signal for remaining postings.
-        let budget_truncated = shared_budget_truncated
-          || (!self.shared && candidates.len() == budget && examined < id_list.len());
-        let any_token_saturated = any_token_saturated || budget_truncated;
-        let candidate_count = candidates.len();
-        let candidate_saturated = any_token_saturated;
+          // Shared coverage needs a further eligible candidate. Private v3
+          // preserves the established budget signal for remaining postings.
+          let budget_truncated = shared_budget_truncated
+            || (!self.shared && candidates.len() == budget && examined < id_list.len());
+          let any_token_saturated = any_token_saturated || budget_truncated;
+          let candidate_count = candidates.len();
+          let candidate_saturated = any_token_saturated;
 
-        profile.fetch_admission_ns = fetch_started.elapsed().as_nanos();
-        let prepared = PreparedQuery::new(query);
-        let mut retained =
-          std::collections::BinaryHeap::<RetainedResult>::with_capacity(query.limit.min(budget));
-        let mut positives = 0;
-        for (ordinal, row) in candidates.into_iter().enumerate() {
-          let started = std::time::Instant::now();
-          let (score, matches) = prepared.score(&row.path, row.root_priority);
-          profile.scoring_ns += started.elapsed().as_nanos();
-          let started = std::time::Instant::now();
-          if score > 0 {
-            positives += 1;
-            if query.limit > 0
-              && (retained.len() < query.limit
-                || retained.peek().is_some_and(|worst| {
-                  score > worst.result.score
-                    || (score == worst.result.score && row.path < worst.result.path)
-                }))
-            {
-              if retained.len() == query.limit {
-                retained.pop();
-              }
-              retained.push(RetainedResult {
-                ordinal,
-                result: SearchResult {
-                  path: row.path,
-                  score,
-                  provider: "sqlite".into(),
-                  matches,
-                  kind: row.kind,
-                  byte_size: row.byte_size,
-                  modified_unix_seconds: row.modified_unix_seconds,
-                },
-              });
-              profile.peak_retained_results = profile.peak_retained_results.max(retained.len());
+          profile.fetch_admission_ns = fetch_started.elapsed().as_nanos();
+          let prepared = PreparedQuery::new(query);
+          let mut retained =
+            std::collections::BinaryHeap::<RetainedResult>::with_capacity(query.limit.min(budget));
+          let mut positives = 0;
+          for (ordinal, row) in candidates.into_iter().enumerate() {
+            if ordinal % 128 == 0 {
+              checkpoint()?;
             }
+            let started = std::time::Instant::now();
+            let (score, matches) = prepared.score(&row.path, row.root_priority);
+            profile.scoring_ns += started.elapsed().as_nanos();
+            let started = std::time::Instant::now();
+            if score > 0 {
+              positives += 1;
+              if query.limit > 0
+                && (retained.len() < query.limit
+                  || retained.peek().is_some_and(|worst| {
+                    score > worst.result.score
+                      || (score == worst.result.score && row.path < worst.result.path)
+                  }))
+              {
+                if retained.len() == query.limit {
+                  retained.pop();
+                }
+                retained.push(RetainedResult {
+                  ordinal,
+                  result: SearchResult {
+                    path: row.path,
+                    score,
+                    provider: "sqlite".into(),
+                    matches,
+                    kind: row.kind,
+                    byte_size: row.byte_size,
+                    modified_unix_seconds: row.modified_unix_seconds,
+                  },
+                });
+                profile.peak_retained_results = profile.peak_retained_results.max(retained.len());
+              }
+            }
+            profile.sorting_ns += started.elapsed().as_nanos();
           }
+          let started = std::time::Instant::now();
+          let results = retained
+            .into_sorted_vec()
+            .into_iter()
+            .map(|r| r.result)
+            .collect();
+          let truncated = positives > query.limit;
           profile.sorting_ns += started.elapsed().as_nanos();
-        }
-        let started = std::time::Instant::now();
-        let results = retained
-          .into_sorted_vec()
-          .into_iter()
-          .map(|r| r.result)
-          .collect();
-        let truncated = positives > query.limit;
-        profile.sorting_ns += started.elapsed().as_nanos();
-        self.search_profile.set(profile);
-        let coverage = if self.has_building(&scope.allowed_roots)? {
-          CandidateCoverage::Building
-        } else if candidate_saturated {
-          CandidateCoverage::Truncated
-        } else {
-          CandidateCoverage::Complete
-        };
-        Ok(IndexedSearchOutcome {
-          candidate_count,
-          results,
-          truncated,
-          coverage,
+          self.search_profile.set(profile);
+          let coverage = if self.has_building(&scope.allowed_roots)? {
+            CandidateCoverage::Building
+          } else if candidate_saturated {
+            CandidateCoverage::Truncated
+          } else {
+            CandidateCoverage::Complete
+          };
+          Ok(IndexedSearchOutcome {
+            candidate_count,
+            results,
+            truncated,
+            coverage,
+          })
         })
-      });
-      let outcome = outcome?;
+      })?;
       read_view.commit()?;
       Ok(outcome)
     })
@@ -781,37 +796,38 @@ impl KuntuIndex {
     roots: Option<&[SearchRoot]>,
   ) -> Result<Vec<(RootStatus, String)>> {
     self.checked(|| {
-      self.recheck_read_access()?;
-      if let Some(legacy) = &self.legacy {
-        return Ok(
-          legacy
-            .status()
-            .map_err(legacy_error)?
-            .into_iter()
-            .filter(|status| {
-              roots.is_none_or(|roots| {
-                roots
-                  .iter()
-                  .any(|root| root.enabled && root.path == status.path)
+      self.with_read_budget(|_| {
+        self.recheck_read_access()?;
+        if let Some(legacy) = &self.legacy {
+          return Ok(
+            legacy
+              .status()
+              .map_err(legacy_error)?
+              .into_iter()
+              .filter(|status| {
+                roots.is_none_or(|roots| {
+                  roots
+                    .iter()
+                    .any(|root| root.enabled && root.path == status.path)
+                })
               })
-            })
-            .map(|status| {
-              let phase = if status.dirty { "dirty" } else { "ready" };
-              (status, phase.into())
-            })
-            .collect(),
-        );
-      }
-      let paths = roots.map(|roots| {
-        let enabled = roots
-          .iter()
-          .filter(|root| root.enabled)
-          .map(|root| root.path.to_string_lossy())
-          .collect::<Vec<_>>();
-        serde_json::json!(enabled).to_string()
-      });
-      let sql = format!(
-        "SELECT r.path,
+              .map(|status| {
+                let phase = if status.dirty { "dirty" } else { "ready" };
+                (status, phase.into())
+              })
+              .collect(),
+          );
+        }
+        let paths = roots.map(|roots| {
+          let enabled = roots
+            .iter()
+            .filter(|root| root.enabled)
+            .map(|root| root.path.to_string_lossy())
+            .collect::<Vec<_>>();
+          serde_json::json!(enabled).to_string()
+        });
+        let sql = format!(
+          "SELECT r.path,
                 CASE WHEN ?1 THEN (SELECT count(*) FROM entries e
                   WHERE e.root_id=r.id AND {SHARED_ENTRY_VISIBILITY})
                   ELSE COALESCE(s.entry_count, 0) END,
@@ -823,22 +839,23 @@ impl KuntuIndex {
          WHERE (?1=0 OR m.enabled=1)
            AND (?3 IS NULL OR r.path IN (SELECT value FROM json_each(?3)))
          ORDER BY r.path"
-      );
-      let mut stmt = self.conn.raw.prepare_cached(&sql)?;
-      let rows = stmt.query_map(params![self.shared, self.consumer, paths], |row| {
-        Ok((
-          RootStatus {
-            path: PathBuf::from(row.get::<_, String>(0)?),
-            entry_count: usize::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
-            generation: row.get(2)?,
-            dirty: row.get::<_, i64>(3)? != 0,
-            last_full_scan_at: row.get(4)?,
-            last_incremental_at: row.get(5)?,
-          },
-          row.get(6)?,
-        ))
-      })?;
-      Ok(rows.collect::<rusqlite::Result<_>>()?)
+        );
+        let mut stmt = self.conn.raw.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params![self.shared, self.consumer, paths], |row| {
+          Ok((
+            RootStatus {
+              path: PathBuf::from(row.get::<_, String>(0)?),
+              entry_count: usize::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+              generation: row.get(2)?,
+              dirty: row.get::<_, i64>(3)? != 0,
+              last_full_scan_at: row.get(4)?,
+              last_incremental_at: row.get(5)?,
+            },
+            row.get(6)?,
+          ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+      })
     })
   }
 }
@@ -1097,9 +1114,9 @@ const SHARED_ENTRY_VISIBILITY: &str = "m.enabled=1 AND (e.flags & 4)=0
   AND kuntu_path_allowed(e.path)";
 
 /// Load the posting rows of every term that starts with `term`, stopping after
-/// `row_limit` rows or `distinct_cap` distinct ids. The statement is a plain
-/// range over the covering primary-key index: no `DISTINCT`, no `ORDER BY`
-/// (either makes turso choose the non-covering `idx_terms_term` and a sorter).
+/// `row_limit` eligible rows or `distinct_cap` distinct IDs. Shared reads
+/// keep a term-prefix seek and filter visibility before the limit. The
+/// read budget also covers work SQLite does before a posting is yielded.
 async fn load_postings(
   conn: &engine::Connection,
   term: &str,

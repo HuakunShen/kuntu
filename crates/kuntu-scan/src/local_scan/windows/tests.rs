@@ -353,11 +353,4 @@ fn names_that_are_not_unicode_do_not_break_the_report() {
     .as_str()
     .unwrap()
     .ends_with("n\u{fffd}"));
-  let candidates = crate::find_candidates(crate::CandidateOptions {
-    roots: vec![fixture.0.clone()],
-    presets: vec![],
-    ignore_hidden: false,
-    follow_symlinks: false,
-  });
-  serde_json::to_string(&crate::build_removal_plan(candidates)).unwrap();
 }
