@@ -23,6 +23,16 @@ pub type RefreshStats = IndexRefreshStats;
 pub type RepairStats = IndexRepairStats;
 pub type RootStatus = IndexRootStatus;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryCount {
+  /// At least this many visible entries were verified.
+  pub lower_bound: i64,
+  /// True when the lower bound is also the exact count.
+  pub complete: bool,
+}
+
+const VISIBLE_COUNT_LIMIT: i64 = 10_000;
+
 /// Monotonic schema version of the index database, stored in `PRAGMA
 /// user_version`.
 ///
@@ -789,14 +799,19 @@ impl KuntuIndex {
     )
   }
 
-  /// Read membership, visible counts and phase in one statement. Hosts can
-  /// further restrict status to the enabled roots in their current config.
+  /// Read membership and phase before sampling counts in the same shared
+  /// snapshot. Hosts can limit status to enabled roots in their config.
   pub fn status_with_phase(
     &self,
     roots: Option<&[SearchRoot]>,
   ) -> Result<Vec<(RootStatus, String)>> {
     self.checked(|| {
-      self.with_read_budget(|_| {
+      let deadline = self.shared_read_deadline();
+      let snapshot = self
+        .shared
+        .then(|| self.conn.raw.unchecked_transaction())
+        .transpose()?;
+      let mut roots = self.with_read_budget_until(deadline, |_| {
         self.recheck_read_access()?;
         if let Some(legacy) = &self.legacy {
           return Ok(
@@ -813,7 +828,7 @@ impl KuntuIndex {
               })
               .map(|status| {
                 let phase = if status.dirty { "dirty" } else { "ready" };
-                (status, phase.into())
+                (0, status, phase.into())
               })
               .collect(),
           );
@@ -826,26 +841,24 @@ impl KuntuIndex {
             .collect::<Vec<_>>();
           serde_json::json!(enabled).to_string()
         });
-        let sql = format!(
-          "SELECT r.path,
-                CASE WHEN ?1 THEN (SELECT count(*) FROM entries e
-                  WHERE e.root_id=r.id AND {SHARED_ENTRY_VISIBILITY})
-                  ELSE COALESCE(s.entry_count, 0) END,
+        let sql = "SELECT r.path,
+                CASE WHEN ?1 THEN 0 ELSE COALESCE(s.entry_count, 0) END,
                 COALESCE(s.generation, 0), COALESCE(s.dirty, 0),
-                s.last_full_scan_at, s.last_incremental_at, COALESCE(s.status, 'dirty')
+                s.last_full_scan_at, s.last_incremental_at, COALESCE(s.status, 'dirty'), r.id
          FROM roots r
          LEFT JOIN root_state s ON s.root_id=r.id
          LEFT JOIN root_consumers m ON m.root_id=r.id AND m.consumer=?2
          WHERE (?1=0 OR m.enabled=1)
            AND (?3 IS NULL OR r.path IN (SELECT value FROM json_each(?3)))
-         ORDER BY r.path"
-        );
-        let mut stmt = self.conn.raw.prepare_cached(&sql)?;
+         ORDER BY r.path";
+        let mut stmt = self.conn.raw.prepare_cached(sql)?;
         let rows = stmt.query_map(params![self.shared, self.consumer, paths], |row| {
           Ok((
+            row.get::<_, i64>(7)?,
             RootStatus {
               path: PathBuf::from(row.get::<_, String>(0)?),
               entry_count: usize::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+              entry_count_complete: !self.shared,
               generation: row.get(2)?,
               dirty: row.get::<_, i64>(3)? != 0,
               last_full_scan_at: row.get(4)?,
@@ -855,7 +868,28 @@ impl KuntuIndex {
           ))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
-      })
+      })?;
+      if let Some(snapshot) = snapshot {
+        match self.with_count_budget(deadline, |checkpoint| {
+          for (id, root, _) in &mut roots {
+            checkpoint()?;
+            let count = self.read_shared_count(Some(*id))?;
+            root.entry_count = usize::try_from(count.lower_bound).unwrap_or_default();
+            root.entry_count_complete = count.complete;
+          }
+          Ok(())
+        }) {
+          Ok(()) | Err(IndexError::ReadDeadlineExceeded | IndexError::ReadBudgetExceeded) => {}
+          Err(error) => return Err(error),
+        }
+        snapshot.commit()?;
+      }
+      Ok(
+        roots
+          .into_iter()
+          .map(|(_, status, phase)| (status, phase))
+          .collect(),
+      )
     })
   }
 }

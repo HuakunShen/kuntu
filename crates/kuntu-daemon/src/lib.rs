@@ -293,6 +293,7 @@ fn handle_request(
                 json!({
                     "path": root.path.to_string_lossy(),
                     "entry_count": root.entry_count,
+                    "entry_count_complete": root.entry_count_complete,
                     "generation": root.generation,
                     "dirty": root.dirty,
                     "status": phase,

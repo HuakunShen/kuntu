@@ -35,6 +35,7 @@ test("FileSearchIndex rebuilds, reports status, and searches indexed files", asy
     assert.equal(status.length, 1);
     assert.equal(status[0].path, canonicalRoot);
     assert.ok(status[0].entryCount >= 2);
+    assert.equal(status[0].entryCountComplete, true);
     assert.equal(status[0].dirty, false);
 
     const outcome = await index.search({

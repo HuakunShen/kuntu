@@ -53,6 +53,7 @@ export interface IndexRootStatusDto {
   status: string
   path: string
   entryCount: number
+  entryCountComplete: boolean
   generation: number
   dirty: boolean
   lastFullScanAt?: number

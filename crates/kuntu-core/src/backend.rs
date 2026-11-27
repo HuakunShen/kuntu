@@ -67,7 +67,9 @@ pub struct IndexRepairStats {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexRootStatus {
   pub path: PathBuf,
+  /// A verified lower bound when `entry_count_complete` is false.
   pub entry_count: usize,
+  pub entry_count_complete: bool,
   pub generation: i64,
   pub dirty: bool,
   pub last_full_scan_at: Option<i64>,

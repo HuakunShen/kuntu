@@ -108,8 +108,9 @@ pub fn format_status(status: &[IndexRootStatus]) -> String {
   status
     .iter()
     .map(|root| {
+      let count_op = if root.entry_count_complete { "=" } else { ">=" };
       format!(
-        "{}\tentries={}\tgeneration={}\tdirty={}",
+        "{}\tentries{count_op}{}\tgeneration={}\tdirty={}",
         root.path.to_string_lossy(),
         root.entry_count,
         root.generation,
@@ -225,6 +226,7 @@ mod tests {
     let text = format_status(&[IndexRootStatus {
       path: PathBuf::from("/Users/alice/Dev"),
       entry_count: 10,
+      entry_count_complete: true,
       generation: 2,
       dirty: false,
       last_full_scan_at: Some(1),

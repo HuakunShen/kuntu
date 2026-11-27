@@ -104,9 +104,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
       );
     }
     "inspect" => {
+      let count = index.count_entries()?;
       println!(
-        "entries={} generation={} check={} access={:?}",
-        index.count_entries()?,
+        "entries={} entry_count_complete={} generation={} check={} access={:?}",
+        count.lower_bound,
+        count.complete,
         kuntu_index::StoreDiagnostics::open_minor(home.clone(), minor)?.generation()?,
         kuntu_index::StoreDiagnostics::open_minor(home.clone(), minor)?.quick_check()?,
         index.access()
@@ -153,7 +155,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
       );
     }
     "reader" => {
-      let committed = index.count_entries()?;
+      let committed = index.count_entries()?.lower_bound;
       if committed == 0 {
         return Err("reader requires committed entries before sampling".into());
       }

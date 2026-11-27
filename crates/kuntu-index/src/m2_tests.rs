@@ -677,9 +677,9 @@ fn r2_shared_diagnostics_ignore_foreign_first_population() {
   assert_eq!(reader.point_probe().unwrap(), 1);
   assert_eq!(
     reader.range_probe().unwrap(),
-    reader.count_entries().unwrap()
+    reader.count_entries().unwrap().lower_bound
   );
-  assert!(reader.count_entries().unwrap() > 0);
+  assert!(reader.count_entries().unwrap().lower_bound > 0);
   assert!(matches!(
     reader.generation_probe(),
     Err(IndexError::ConsumerDiagnosticsUnavailable)
@@ -822,6 +822,7 @@ fn r3_busy_wait_respects_absolute_deadline_and_cancellation() {
   });
   let overrun = Instant::now().saturating_duration_since(deadline);
   assert!(matches!(result, Err(IndexError::ReadDeadlineExceeded)));
+  eprintln!("BUSY_LATE_OVERRUN_MS={}", overrun.as_millis());
   assert!(
     overrun < Duration::from_millis(125),
     "late lock overrun: {overrun:?}"
@@ -842,11 +843,13 @@ fn r3_busy_wait_respects_absolute_deadline_and_cancellation() {
   started.recv_timeout(Duration::from_secs(1)).unwrap();
   // The exclusive transaction remains held, so this read cannot complete.
   assert!(outcome.recv_timeout(Duration::from_millis(25)).is_err());
+  let cancelled_at = Instant::now();
   cancelled.store(true, Ordering::Release);
   assert!(matches!(
     outcome.recv_timeout(Duration::from_millis(250)).unwrap(),
     Err(IndexError::Cancelled)
   ));
+  eprintln!("BUSY_CANCEL_MS={}", cancelled_at.elapsed().as_millis());
   let mut reader = worker.join().unwrap();
   locker.execute_batch("ROLLBACK").unwrap();
   reader.set_operation_control(Arc::new(AtomicBool::new(false)), None);
@@ -861,8 +864,16 @@ fn r3_busy_wait_respects_absolute_deadline_and_cancellation() {
 
 #[test]
 fn r3_large_authorized_root_keeps_ready_phase_and_count_contract() {
-  let (home, config, writer) = fixture();
+  let (home, config, mut writer) = fixture();
   let root = writer.register_root(&config.roots[0]).unwrap();
+  let second = home.path.join("zz-small");
+  std::fs::create_dir(&second).unwrap();
+  std::fs::write(second.join("small"), "x").unwrap();
+  let second = SearchConfig {
+    roots: vec![SearchRoot::new(second)],
+  };
+  writer.register_root(&second.roots[0]).unwrap();
+  writer.rebuild(&second).unwrap();
   let tx = writer.conn.begin_writer_txn(false).unwrap();
   tx.conn
     .raw
@@ -881,8 +892,44 @@ fn r3_large_authorized_root_keeps_ready_phase_and_count_contract() {
     "status={status:?}; count={total:?}"
   );
   let rows = status.unwrap();
-  assert_eq!(rows.len(), 1);
+  assert_eq!(rows.len(), 2);
   assert_eq!(rows[0].1, "ready");
+  assert_eq!(rows[0].0.entry_count, VISIBLE_COUNT_LIMIT as usize);
+  assert!(!rows[0].0.entry_count_complete);
+  assert!(rows[1].0.entry_count_complete);
+  assert_eq!(rows[1].1, "ready");
+  assert_eq!(
+    total.unwrap(),
+    EntryCount {
+      lower_bound: VISIBLE_COUNT_LIMIT,
+      complete: false
+    }
+  );
+
+  // A mostly-hidden large root outruns the optional counting budget before
+  // finding enough visible rows. Both ready phases must still be reported.
+  let tx = writer.conn.begin_writer_txn(false).unwrap();
+  tx.conn
+    .raw
+    .execute(
+      "UPDATE entries SET flags=1 WHERE root_id=?1 AND name='visible'",
+      params![root],
+    )
+    .unwrap();
+  block_on(tx.commit()).unwrap();
+  let rows = reader.status_with_phase(None).unwrap();
+  assert_eq!(rows.len(), 2);
+  assert!(rows.iter().all(|(_, phase)| phase == "ready"));
+  assert_eq!(rows[0].0.entry_count, 0);
+  assert!(!rows[0].0.entry_count_complete);
+  assert_eq!(
+    reader.count_entries().unwrap(),
+    EntryCount {
+      lower_bound: 0,
+      complete: false
+    }
+  );
+  eprintln!("LARGE_STATUS rows_seeded=525000 visible_lower_bound={VISIBLE_COUNT_LIMIT} hidden_heavy_phase={}", rows[0].1);
 }
 
 #[test]
@@ -1737,7 +1784,13 @@ fn late_entries_corruption_waits_for_cached_readers_then_quarantines() {
   );
   drop(idle);
   let recovered = KuntuIndex::open_shared(h.clone(), false, "strict").unwrap();
-  assert_eq!(recovered.count_entries().unwrap(), 0);
+  assert_eq!(
+    recovered.count_entries().unwrap(),
+    EntryCount {
+      lower_bound: 0,
+      complete: true
+    }
+  );
   assert_eq!(recovered.store_quick_check().unwrap(), "ok");
   assert!(has_quarantined_members(&h));
   assert!(!h.exists("revalidate-3").unwrap());
@@ -1758,7 +1811,13 @@ fn late_postings_corruption_enters_revalidation() {
   );
   drop(reader);
   let recovered = KuntuIndex::open_shared(h.clone(), false, "strict").unwrap();
-  assert_eq!(recovered.count_entries().unwrap(), 0);
+  assert_eq!(
+    recovered.count_entries().unwrap(),
+    EntryCount {
+      lower_bound: 0,
+      complete: true
+    }
+  );
   assert!(has_quarantined_members(&h));
 }
 #[test]
@@ -1775,7 +1834,13 @@ fn late_scan_corruption_releases_service_capabilities_and_recovers() {
   }
   drop(service);
   let recovered = KuntuIndex::open_shared(h, false, "strict").unwrap();
-  assert_eq!(recovered.count_entries().unwrap(), 0);
+  assert_eq!(
+    recovered.count_entries().unwrap(),
+    EntryCount {
+      lower_bound: 0,
+      complete: true
+    }
+  );
   assert_eq!(recovered.store_quick_check().unwrap(), "ok");
   assert!(recovered
     .home
@@ -1852,7 +1917,7 @@ fn late_revalidation_of_healthy_data_preserves_registrations_and_inbox() {
   let opened = KuntuIndex::open_shared(h.clone(), false, "strict").unwrap();
   shared::OPEN_INTEGRITY_CHECKS.with(|n| assert_eq!(n.get(), 1, "revalidation signal was ignored"));
   assert_eq!(opened.status().unwrap().len(), 1);
-  assert!(opened.count_entries().unwrap() > 0);
+  assert!(opened.count_entries().unwrap().lower_bound > 0);
   let pending: i64 = opened
     .conn
     .raw

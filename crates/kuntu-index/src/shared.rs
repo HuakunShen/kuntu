@@ -956,8 +956,46 @@ impl KuntuIndex {
   pub fn range_probe(&self) -> Result<i64> {
     self.entry_metric("count(*)", "e.id>=1 AND e.id<101", 100)
   }
-  pub fn count_entries(&self) -> Result<i64> {
-    self.entry_metric("count(*)", "1", -1)
+  /// Count visible entries within the shared count budget. Large or expensive
+  /// counts return an explicitly marked lower bound.
+  pub fn count_entries(&self) -> Result<EntryCount> {
+    if !self.shared {
+      return Ok(EntryCount {
+        lower_bound: self.entry_metric("count(*)", "1", 0)?,
+        complete: true,
+      });
+    }
+    self.checked(|| {
+      match self.with_count_budget(self.shared_read_deadline(), |_| {
+        self.recheck_read_access()?;
+        self.read_shared_count(None)
+      }) {
+        Err(IndexError::ReadDeadlineExceeded | IndexError::ReadBudgetExceeded) => Ok(EntryCount {
+          lower_bound: 0,
+          complete: false,
+        }),
+        result => result,
+      }
+    })
+  }
+
+  pub(crate) fn read_shared_count(&self, root_id: Option<i64>) -> Result<EntryCount> {
+    let sql = format!(
+      "SELECT count(*) FROM (
+         SELECT 1 FROM root_consumers m
+         CROSS JOIN entries e ON e.root_id=m.root_id
+         WHERE m.consumer=?1 AND (?3 IS NULL OR m.root_id=?3)
+           AND {SHARED_ENTRY_VISIBILITY} LIMIT ?2
+       )"
+    );
+    let count: i64 = self.conn.raw.prepare_cached(&sql)?.query_row(
+      params![self.consumer, VISIBLE_COUNT_LIMIT + 1, root_id],
+      |r| r.get(0),
+    )?;
+    Ok(EntryCount {
+      lower_bound: count.min(VISIBLE_COUNT_LIMIT),
+      complete: count <= VISIBLE_COUNT_LIMIT,
+    })
   }
 
   fn entry_metric(&self, aggregate: &str, predicate: &str, shared_limit: i64) -> Result<i64> {

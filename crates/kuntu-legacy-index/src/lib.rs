@@ -727,6 +727,7 @@ impl KuntuIndex {
         collected.push(RootStatus {
           path: PathBuf::from(row.get::<String>(0)?),
           entry_count: usize::try_from(row.get::<i64>(1)?).unwrap_or(0),
+          entry_count_complete: true,
           generation: row.get::<i64>(2)?,
           dirty: row.get::<i64>(3)? != 0,
           last_full_scan_at: row.get::<Option<i64>>(4)?,

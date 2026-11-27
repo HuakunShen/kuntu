@@ -72,6 +72,7 @@ pub struct IndexRootStatusDto {
   pub status: String,
   pub path: String,
   pub entry_count: u32,
+  pub entry_count_complete: bool,
   pub generation: f64,
   pub dirty: bool,
   pub last_full_scan_at: Option<f64>,
@@ -656,6 +657,8 @@ impl From<IndexRootStatus> for IndexRootStatusDto {
       status: if status.dirty { "dirty" } else { "ready" }.into(),
       path: status.path.to_string_lossy().into_owned(),
       entry_count: count_to_u32(status.entry_count),
+      entry_count_complete: status.entry_count_complete
+        && u32::try_from(status.entry_count).is_ok(),
       generation: status.generation as f64,
       dirty: status.dirty,
       last_full_scan_at: option_i64_to_f64(status.last_full_scan_at),
