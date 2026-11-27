@@ -62,10 +62,10 @@ impl KuntuIndex {
     };
     budget.check()?;
     let connection = &self.conn.raw;
-    let busy_ms = connection.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u64>(0))?;
+    let busy_ms = connection.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))?;
     let hooks = ReadHooks {
       connection,
-      busy_timeout: Duration::from_millis(busy_ms),
+      busy_timeout: Duration::from_millis(u64::try_from(busy_ms).unwrap_or_default()),
     };
     connection.busy_timeout(
       hooks

@@ -969,7 +969,7 @@ impl KuntuIndex {
           let sql = format!(
             "SELECT count(*) FROM (
              SELECT 1 FROM root_consumers m
-             JOIN entries e ON e.root_id=m.root_id
+             CROSS JOIN entries e ON e.root_id=m.root_id
              WHERE m.consumer=?1 AND {SHARED_ENTRY_VISIBILITY} LIMIT ?2
            )"
           );
