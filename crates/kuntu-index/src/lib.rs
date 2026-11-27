@@ -811,37 +811,38 @@ impl KuntuIndex {
         .shared
         .then(|| self.conn.raw.unchecked_transaction())
         .transpose()?;
-      let mut roots = self.with_read_budget_until(deadline, |_| {
-        self.recheck_read_access()?;
-        if let Some(legacy) = &self.legacy {
-          return Ok(
-            legacy
-              .status()
-              .map_err(legacy_error)?
-              .into_iter()
-              .filter(|status| {
-                roots.is_none_or(|roots| {
-                  roots
-                    .iter()
-                    .any(|root| root.enabled && root.path == status.path)
+      let mut roots: Vec<(i64, RootStatus, String)> =
+        self.with_read_budget_until(deadline, |_| {
+          self.recheck_read_access()?;
+          if let Some(legacy) = &self.legacy {
+            return Ok(
+              legacy
+                .status()
+                .map_err(legacy_error)?
+                .into_iter()
+                .filter(|status| {
+                  roots.is_none_or(|roots| {
+                    roots
+                      .iter()
+                      .any(|root| root.enabled && root.path == status.path)
+                  })
                 })
-              })
-              .map(|status| {
-                let phase = if status.dirty { "dirty" } else { "ready" };
-                (0, status, phase.into())
-              })
-              .collect(),
-          );
-        }
-        let paths = roots.map(|roots| {
-          let enabled = roots
-            .iter()
-            .filter(|root| root.enabled)
-            .map(|root| root.path.to_string_lossy())
-            .collect::<Vec<_>>();
-          serde_json::json!(enabled).to_string()
-        });
-        let sql = "SELECT r.path,
+                .map(|status| {
+                  let phase = if status.dirty { "dirty" } else { "ready" };
+                  (0, status, phase.into())
+                })
+                .collect(),
+            );
+          }
+          let paths = roots.map(|roots| {
+            let enabled = roots
+              .iter()
+              .filter(|root| root.enabled)
+              .map(|root| root.path.to_string_lossy())
+              .collect::<Vec<_>>();
+            serde_json::json!(enabled).to_string()
+          });
+          let sql = "SELECT r.path,
                 CASE WHEN ?1 THEN 0 ELSE COALESCE(s.entry_count, 0) END,
                 COALESCE(s.generation, 0), COALESCE(s.dirty, 0),
                 s.last_full_scan_at, s.last_incremental_at, COALESCE(s.status, 'dirty'), r.id
@@ -851,24 +852,24 @@ impl KuntuIndex {
          WHERE (?1=0 OR m.enabled=1)
            AND (?3 IS NULL OR r.path IN (SELECT value FROM json_each(?3)))
          ORDER BY r.path";
-        let mut stmt = self.conn.raw.prepare_cached(sql)?;
-        let rows = stmt.query_map(params![self.shared, self.consumer, paths], |row| {
-          Ok((
-            row.get::<_, i64>(7)?,
-            RootStatus {
-              path: PathBuf::from(row.get::<_, String>(0)?),
-              entry_count: usize::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
-              entry_count_complete: !self.shared,
-              generation: row.get(2)?,
-              dirty: row.get::<_, i64>(3)? != 0,
-              last_full_scan_at: row.get(4)?,
-              last_incremental_at: row.get(5)?,
-            },
-            row.get(6)?,
-          ))
+          let mut stmt = self.conn.raw.prepare_cached(sql)?;
+          let rows = stmt.query_map(params![self.shared, self.consumer, paths], |row| {
+            Ok((
+              row.get::<_, i64>(7)?,
+              RootStatus {
+                path: PathBuf::from(row.get::<_, String>(0)?),
+                entry_count: usize::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                entry_count_complete: !self.shared,
+                generation: row.get(2)?,
+                dirty: row.get::<_, i64>(3)? != 0,
+                last_full_scan_at: row.get(4)?,
+                last_incremental_at: row.get(5)?,
+              },
+              row.get(6)?,
+            ))
+          })?;
+          Ok(rows.collect::<rusqlite::Result<_>>()?)
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-      })?;
       if let Some(snapshot) = snapshot {
         match self.with_count_budget(deadline, |checkpoint| {
           for (id, root, _) in &mut roots {
