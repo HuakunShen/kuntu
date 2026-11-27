@@ -223,7 +223,7 @@ mod tests {
 
   #[test]
   fn formats_status_rows() {
-    let text = format_status(&[IndexRootStatus {
+    let root = IndexRootStatus {
       path: PathBuf::from("/Users/alice/Dev"),
       entry_count: 10,
       entry_count_complete: true,
@@ -231,10 +231,16 @@ mod tests {
       dirty: false,
       last_full_scan_at: Some(1),
       last_incremental_at: None,
-    }]);
+    };
+    let text = format_status(std::slice::from_ref(&root));
 
     assert!(text.contains("/Users/alice/Dev"));
     assert!(text.contains("entries=10"));
+    let incomplete = format_status(&[IndexRootStatus {
+      entry_count_complete: false,
+      ..root
+    }]);
+    assert!(incomplete.contains("entries>=10"));
   }
 
   #[test]

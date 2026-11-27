@@ -710,6 +710,7 @@ mod tests {
     let roots = body["roots"].as_array().unwrap();
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0]["path"].as_str(), current.path.to_str());
+    assert_eq!(roots[0]["entry_count_complete"], true);
   }
 
   #[test]
