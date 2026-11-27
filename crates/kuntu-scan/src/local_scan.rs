@@ -4,7 +4,7 @@ use crate::{IgnoredMode, ScanNode, ScanOptions};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 #[cfg(unix)]
 use std::fs;
 use std::io;
@@ -70,6 +70,10 @@ pub struct ScanCoverage {
   pub files: u64,
   pub directories: u64,
   pub skipped_count: u64,
+  /// `skipped_count` split by skip reason (`symlink`, `permission-denied`,
+  /// `mount-boundary`, ...); the values sum to `skipped_count`.
+  #[serde(default)]
+  pub skipped_by_reason: BTreeMap<String, u64>,
   pub denied_count: u64,
   pub issue_count: u64,
   pub issues_truncated: bool,
@@ -577,6 +581,7 @@ impl std::fmt::Display for PolicyFailure {
   }
 }
 impl std::error::Error for PolicyFailure {}
+#[cfg_attr(not(unix), allow(dead_code))]
 fn policy_error(reason: &'static str, message: &str) -> io::Error {
   io::Error::other(PolicyFailure {
     reason,
@@ -703,6 +708,7 @@ struct Stats {
   progress: LocalScanProgress,
   issues: Vec<ScanIssue>,
   issue_count: u64,
+  skipped_by_reason: BTreeMap<String, u64>,
   last_emit: Option<Instant>,
 }
 struct WalkContext<'a, B, F> {
@@ -722,6 +728,7 @@ impl<B: Backend, F: Fn(LocalScanProgress) + Sync> WalkContext<'_, B, F> {
     let mut stats = self.stats.lock().unwrap();
     stats.issue_count += 1;
     stats.progress.skipped_count += 1;
+    *stats.skipped_by_reason.entry(reason.into()).or_default() += 1;
     if reason == "permission-denied" {
       stats.progress.denied_count += 1;
     }
@@ -759,7 +766,16 @@ impl<B: Backend, F: Fn(LocalScanProgress) + Sync> WalkContext<'_, B, F> {
     reason: &str,
     message: impl Into<String>,
   ) -> LocalScanNode {
-    self.issue(path, reason, message);
+    if reason == "symlink" {
+      // Links are never followed by design, so a link is counted but is not
+      // an issue: thousands of them would crowd real problems out of the
+      // bounded issue list.
+      let mut stats = self.stats.lock().unwrap();
+      stats.progress.skipped_count += 1;
+      *stats.skipped_by_reason.entry(reason.into()).or_default() += 1;
+    } else {
+      self.issue(path, reason, message);
+    }
     self.emit(Some(path), false);
     let mut node = new_node(path, depth, self.options.full_path);
     node.is_directory = directory;
@@ -834,6 +850,7 @@ fn scan_with_backend<B: Backend, F: Fn(LocalScanProgress) + Sync>(
         progress: LocalScanProgress::default(),
         issues: Vec::new(),
         issue_count: 0,
+        skipped_by_reason: BTreeMap::new(),
         last_emit: None,
       }),
       seen_files: Mutex::new(HashSet::new()),
@@ -899,6 +916,7 @@ fn scan_with_backend<B: Backend, F: Fn(LocalScanProgress) + Sync>(
         files: stats.progress.files,
         directories: stats.progress.directories,
         skipped_count: stats.progress.skipped_count,
+        skipped_by_reason: stats.skipped_by_reason,
         denied_count: stats.progress.denied_count,
         issue_count: stats.issue_count,
         issues_truncated: stats.issue_count > ISSUE_LIMIT as u64,
@@ -1163,11 +1181,15 @@ fn walk<B: Backend, F: Fn(LocalScanProgress) + Sync>(
             .size
             .saturating_add(node.children.iter().map(|child| child.size).sum::<u64>());
           node.logical_size = node.children.iter().map(|child| child.logical_size).sum();
-          if node
-            .children
-            .iter()
-            .any(|child| child.scan_state != "complete")
-          {
+          // A symbolic link is deliberately never followed, so it cannot make
+          // its parent's measurement incomplete: the folder's size is exactly
+          // what a whole-folder cleanup would remove. Without this rule every
+          // pnpm/yarn `node_modules` (full of workspace links) was `partial`
+          // and could never be staged as a folder.
+          if node.children.iter().any(|child| {
+            child.scan_state != "complete"
+              && !(child.scan_state == "skipped" && child.skip_reason.as_deref() == Some("symlink"))
+          }) {
             node.scan_state = "partial".into();
           }
           // Preserve ignored descendants for safe discovery from this report;
@@ -1301,6 +1323,7 @@ mod tests {
       fs::create_dir_all(&path).unwrap();
       Self(fs::canonicalize(path).unwrap())
     }
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn file(&self, name: &str, size: usize) -> PathBuf {
       let path = self.0.join(name);
       fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1322,6 +1345,42 @@ mod tests {
     fn drop(&mut self) {
       let _ = fs::remove_dir_all(&self.0);
     }
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn skipped_symlink_keeps_nested_folder_complete() {
+    let target = Fixture::new();
+    let fixture = Fixture::new();
+    let file = target.file("file", 8192);
+    fixture.file("nested/local", 8192);
+    std::os::unix::fs::symlink(file, fixture.0.join("nested/link")).unwrap();
+
+    let report = scan_local_directory(fixture.options()).unwrap();
+
+    assert_eq!(report.nodes[0].children[0].scan_state, "complete");
+    assert_eq!(report.nodes[0].scan_state, "complete");
+    assert_eq!(report.coverage.files, 1);
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn coverage_serializes_mixed_skips_by_reason() {
+    let target = Fixture::new();
+    let fixture = Fixture::new();
+    let file = target.file("file", 8192);
+    fixture.file("Dropbox/cloud-file", 8192);
+    std::os::unix::fs::symlink(file, fixture.0.join("link")).unwrap();
+
+    let report = scan_local_directory(fixture.options()).unwrap();
+    let coverage = serde_json::to_value(&report.coverage).unwrap();
+
+    assert_eq!(
+      coverage["skippedByReason"],
+      serde_json::json!({"cloud-root": 1, "symlink": 1})
+    );
+    assert_eq!(report.coverage.skipped_count, 2);
+    assert_eq!(report.coverage.issue_count, 1);
   }
 
   #[cfg(unix)]
@@ -1383,6 +1442,10 @@ mod tests {
       report.nodes[0].children[0].skip_reason.as_deref(),
       Some("cloud-root")
     );
+    assert_eq!(
+      report.coverage.skipped_by_reason.get("cloud-root"),
+      Some(&1)
+    );
     let paths = (0..250)
       .map(|ix| fixture.0.join(format!("missing{ix}")))
       .collect();
@@ -1414,6 +1477,13 @@ mod tests {
       .children
       .iter()
       .any(|node| node.skip_reason.as_deref() == Some("symlink")));
+    // Counted by reason, but a by-design skip is not reported as an issue.
+    assert_eq!(report.coverage.skipped_count, 1);
+    assert_eq!(report.coverage.skipped_by_reason.get("symlink"), Some(&1));
+    assert_eq!(report.coverage.issue_count, 0);
+    assert!(report.coverage.issues.is_empty());
+    // The skipped link is not an incompleteness of the folder holding it.
+    assert_eq!(report.nodes[0].scan_state, "complete");
     let mut options = fixture.options();
     options.directories = vec![fixture.0.join("link/file")];
     let report = scan_local_directory(options).unwrap();
@@ -1495,6 +1565,7 @@ mod tests {
     metadata_calls: AtomicU64,
     directory_calls: Mutex<Vec<PathBuf>>,
     fail_guard: bool,
+    #[cfg_attr(not(unix), allow(dead_code))]
     replace_parent: Option<PathBuf>,
   }
   impl ObservedBackend {
