@@ -331,6 +331,39 @@ fn run_daemon_command(
 #[cfg(test)]
 mod tests {
   use std::fs;
+
+  #[cfg(unix)]
+  #[test]
+  fn r2_cli_status_respects_explicit_roots() {
+    use kuntu_core::SearchRoot;
+    let base = temp_dir("status-roots");
+    fs::create_dir_all(&base).unwrap();
+    let home = Home::open(&base.join("home")).unwrap();
+    let db = home.path.join("index.v3.db");
+    let previous = SearchRoot::new(base.join("previous"));
+    let current = SearchRoot::new(base.join("current"));
+    let index = KuntuIndex::open_shared(home, false, "cli").unwrap();
+    index.register_root(&previous).unwrap();
+    index.register_root(&current).unwrap();
+    drop(index);
+    let status = |args: &[&str]| {
+      let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+      let parsed = parse_args(&args).unwrap();
+      run_index_command(
+        &SearchConfig {
+          roots: parsed.roots,
+        },
+        Some(&db),
+        IndexCommand::Status,
+        StoreMode::Shared,
+      )
+      .unwrap()
+    };
+    let all = status(&["index", "status"]);
+    assert!(all.contains("previous") && all.contains("current"));
+    let scoped = status(&["index", "status", "--root", current.path.to_str().unwrap()]);
+    assert!(scoped.contains("current") && !scoped.contains("previous"));
+  }
   use std::path::PathBuf;
   use std::time::{SystemTime, UNIX_EPOCH};
 

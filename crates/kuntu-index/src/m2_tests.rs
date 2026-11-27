@@ -617,6 +617,89 @@ fn r1_status_and_probes_use_consumer_visibility() {
 }
 
 #[test]
+fn r2_shared_diagnostics_ignore_foreign_first_population() {
+  let home = home("reverse-probe-order");
+  let own_path = home.path.join("allowed");
+  let foreign_path = home.path.join("foreign");
+  for path in [&own_path, &foreign_path] {
+    std::fs::create_dir(path).unwrap();
+  }
+  std::fs::write(own_path.join("visible.md"), "x").unwrap();
+  let own = SearchConfig {
+    roots: vec![SearchRoot::new(own_path)],
+  };
+  let mut writer = KuntuIndex::open_shared(home.clone(), false, "strict").unwrap();
+  let other = KuntuIndex::open_shared(home.clone(), false, "foreign").unwrap();
+  let foreign = other
+    .register_root(&SearchRoot::new(&foreign_path))
+    .unwrap();
+  assert!(writer.acquire_writer().unwrap());
+  let tx = writer.conn.begin_writer_txn(false).unwrap();
+  tx.conn
+    .raw
+    .execute(
+      "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<150)
+     INSERT INTO entries(root_id,path,name,kind) SELECT ?1,?2 || '/' || n,'foreign',1 FROM seq",
+      params![foreign, foreign_path.to_string_lossy()],
+    )
+    .unwrap();
+  block_on(tx.commit()).unwrap();
+  writer.register_root(&own.roots[0]).unwrap();
+  writer.rebuild(&own).unwrap();
+  let reader = KuntuIndex::open_shared(home, true, "strict").unwrap();
+  assert_eq!(reader.point_probe().unwrap(), 1);
+  assert_eq!(
+    reader.range_probe().unwrap(),
+    reader.count_entries().unwrap()
+  );
+  assert!(reader.count_entries().unwrap() > 0);
+  assert!(reader.generation_probe().is_err());
+  assert!(reader.poll_changes().is_err());
+  other.register_root(&SearchRoot::new(foreign_path)).unwrap();
+  assert!(reader.generation_probe().is_err());
+  assert!(reader.poll_changes().is_err());
+}
+
+#[test]
+fn r2_shared_query_obeys_request_deadline_on_dense_foreign_miss() {
+  let (home, allowed, writer) = fixture();
+  let other = KuntuIndex::open_shared(home.clone(), false, "other").unwrap();
+  let foreign_path = home.path.join("foreign");
+  let foreign = other
+    .register_root(&SearchRoot::new(&foreign_path))
+    .unwrap();
+  let query = SearchQuery::new("densemiss");
+  let mut reader = KuntuIndex::open_shared(home, true, "strict").unwrap();
+  let baseline = reader.search_with_metrics(&allowed, &query).unwrap();
+  let tx = writer.conn.begin_writer_txn(false).unwrap();
+  tx.conn
+    .raw
+    .execute(
+      "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<50000)
+     INSERT INTO entries(root_id,path,name,kind) SELECT ?1,?2 || '/' || n,'densemiss',1 FROM seq",
+      params![foreign, foreign_path.to_string_lossy()],
+    )
+    .unwrap();
+  tx.conn
+    .raw
+    .execute(
+      "INSERT INTO name_postings SELECT 'densemiss',id FROM entries WHERE root_id=?1",
+      params![foreign],
+    )
+    .unwrap();
+  block_on(tx.commit()).unwrap();
+  assert_eq!(
+    reader.search_with_metrics(&allowed, &query).unwrap(),
+    baseline
+  );
+  reader.set_operation_control(
+    Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    Some(std::time::Instant::now()),
+  );
+  assert!(reader.search_with_metrics(&allowed, &query).is_err());
+}
+
+#[test]
 fn shared_search_scope_excludes_another_consumers_results_and_build_state() {
   let (home, strict_config, index) = fixture();
   let strict_id = index.register_root(&strict_config.roots[0]).unwrap();

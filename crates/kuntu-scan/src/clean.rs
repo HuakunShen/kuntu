@@ -237,6 +237,60 @@ fn is_hidden(path: &Path) -> bool {
 mod tests {
   use super::*;
   use std::fs::{create_dir_all, remove_dir_all, write};
+
+  #[cfg(any(unix, windows))]
+  #[test]
+  fn r2_cleanup_wire_preserves_target_identity() {
+    #[cfg(unix)]
+    let name = {
+      use std::os::unix::ffi::OsStringExt;
+      std::ffi::OsString::from_vec(vec![b'n', 0xff])
+    };
+    #[cfg(windows)]
+    let name = {
+      use std::os::windows::ffi::OsStringExt;
+      std::ffi::OsString::from_wide(&[u16::from(b'n'), 0xd800])
+    };
+    let root = fixture("cleanup-wire");
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+      fn drop(&mut self) {
+        let _ = remove_dir_all(&self.0);
+      }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let exact = root.join(name).join("node_modules");
+    let adjacent = root.join("n\u{fffd}").join("node_modules");
+    for path in [&exact, &adjacent] {
+      create_dir_all(path).unwrap();
+      write(path.join("fixture"), "x").unwrap();
+    }
+    let candidates = find_local_candidates(CandidateOptions {
+      roots: vec![root],
+      presets: vec![CleanupPreset::Node],
+      ignore_hidden: false,
+      follow_symlinks: false,
+    })
+    .unwrap()
+    .candidates;
+    assert_eq!(candidates.len(), 2);
+    let original = candidates.iter().find(|entry| entry.path == exact).unwrap();
+    let literal = candidates
+      .iter()
+      .find(|entry| entry.path == adjacent)
+      .unwrap();
+    assert!(serde_json::to_string(original).is_err());
+    let exact_plan = build_removal_plan(vec![original.clone()]);
+    assert_eq!(exact_plan.entries[0].path, exact);
+    assert!(serde_json::to_string(&exact_plan).is_err());
+    let literal_json = serde_json::to_string(literal).unwrap();
+    let literal: CleanupCandidate = serde_json::from_str(&literal_json).unwrap();
+    let restored: RemovalPlan =
+      serde_json::from_str(&serde_json::to_string(&build_removal_plan(vec![literal])).unwrap())
+        .unwrap();
+    assert_eq!(restored.entries[0].path, adjacent);
+    assert!(exact.is_dir() && adjacent.is_dir());
+  }
   use std::time::{SystemTime, UNIX_EPOCH};
 
   #[test]
