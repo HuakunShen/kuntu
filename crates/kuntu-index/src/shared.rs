@@ -1010,7 +1010,7 @@ impl KuntuIndex {
       Ok(old != 0 && old != version)
     })
   }
-  pub(crate) fn has_building(&self, ids: &[i64]) -> Result<bool> {
+  pub(crate) fn has_building(&self, ids: &HashSet<i64>) -> Result<bool> {
     for id in ids {
       let s: String = self.conn.raw.query_row(
         "SELECT status FROM root_state WHERE root_id=?1",

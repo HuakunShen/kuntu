@@ -1,10 +1,11 @@
 /** macOS contract smoke: CLI, daemon and two independent NAPI host processes. */
 import {spawn,spawnSync,type ChildProcess} from 'node:child_process';
-import {mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {resolve,join} from 'node:path';
 import {strict as assert} from 'node:assert';
 const name='macos_four_host_shared_store_consumer_contract';
-const base='/Volumes/Portable2TB/tmp/kuntu-m2/rev3/consumer-smoke';
+const base=mkdtempSync(join(tmpdir(),'kuntu-consumer-smoke-'));
 const kfs=resolve(process.env.CARGO_TARGET_DIR??'target','release/kfs');
 const children=new Set<ChildProcess>();
 function child(args:string[],env:Record<string,string|undefined>={}) {
@@ -19,7 +20,7 @@ function child(args:string[],env:Record<string,string|undefined>={}) {
 async function send(host:ReturnType<typeof child>,op:string){host.proc.stdin?.write(JSON.stringify({op})+'\n');return host.line();}
 try {
  assert.equal(process.platform,'darwin',`${name} requires macOS`);
- rmSync(base,{recursive:true,force:true});const home=join(base,'home'),root=join(base,'files');mkdirSync(join(root,'node_modules'),{recursive:true});
+ const home=join(base,'home'),root=join(base,'files');mkdirSync(join(root,'node_modules'),{recursive:true});
  for(const file of ['visible-file.md','.hidden-file.md','node_modules/ignored-file.md'])writeFileSync(join(root,file),'x');
  const env={KUNTU_HOME:home};
  const seed=spawnSync(kfs,['index','rebuild','--root',root],{env:{...process.env,...env},encoding:'utf8'});assert.equal(seed.status,0,seed.stderr);
@@ -45,7 +46,8 @@ try {
  const takeoverMs=Date.now()-released;await send(reader,'read');assert.equal(readFileSync(join(home,'store.json'),'utf8'),identity);
  reader.proc.stdin?.write('{"op":"close"}\n');writer.proc.stdin?.write('{"op":"close"}\n');assert.equal((await reader.done).code,0);assert.equal((await writer.done).code,0);
  const report={test:name,cli:true,daemon:true,napi_read_only_pid:reader.proc.pid,napi_writer_pid:writer.proc.pid,readonly:read,writer_queued:queued,takeover_ms:takeoverMs,one_identity:true};
- writeFileSync(join(base,'result.json'),JSON.stringify(report,null,2));console.log(`PASS ${name} ${JSON.stringify(report)}`);
+ console.log(`PASS ${name} ${JSON.stringify(report)}`);
 } catch(error){console.error(`${name} FAILED`,error);process.exitCode=1;} finally {
  await Promise.all([...children].map(proc=>new Promise<void>(done=>{proc.once('close',()=>done());proc.kill('SIGKILL');})));
+ rmSync(base,{recursive:true,force:true});
 }

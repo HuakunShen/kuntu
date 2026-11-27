@@ -1,0 +1,148 @@
+{
+  "release": "v0.6.0",
+  "recorded_at_utc": "2026-11-27T13:16:10+00:00",
+  "benchmark": "realistic_fixture_latency_gate",
+  "command": "KUNTU_BENCH_ROWS=100000 cargo test --release -p kuntu-index --locked realistic_fixture_latency_gate -- --ignored --nocapture",
+  "host": {
+    "cpu": "Apple M4 Pro",
+    "os": "Darwin 27.2.0 arm64",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "fixture_storage": "internal APFS SSD"
+  },
+  "fixture": {
+    "rows": 100000,
+    "database_bytes": 52400128,
+    "build_seconds": 4.964621667
+  },
+  "timing_method": "One warm-up and three timed runs per class. The assertion uses the minimum warm time. Displayed milliseconds are rounded to one decimal.",
+  "gate": "pass",
+  "measurements": [
+    {
+      "class": "miss",
+      "warmup_ms": 0.2,
+      "timed_runs_ms": [
+        0.1,
+        0.0,
+        0.0
+      ],
+      "best_ms": 0.0,
+      "ceiling_ms": 25,
+      "candidates": 0,
+      "results": 0,
+      "coverage": "Complete"
+    },
+    {
+      "class": "miss_non_ascii",
+      "warmup_ms": 0.0,
+      "timed_runs_ms": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "best_ms": 0.0,
+      "ceiling_ms": 25,
+      "candidates": 0,
+      "results": 0,
+      "coverage": "Complete"
+    },
+    {
+      "class": "rare",
+      "warmup_ms": 0.1,
+      "timed_runs_ms": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "best_ms": 0.1,
+      "ceiling_ms": 50,
+      "candidates": 4,
+      "results": 4,
+      "coverage": "Complete"
+    },
+    {
+      "class": "mid",
+      "warmup_ms": 0.3,
+      "timed_runs_ms": [
+        0.2,
+        0.1,
+        0.1
+      ],
+      "best_ms": 0.1,
+      "ceiling_ms": 100,
+      "candidates": 48,
+      "results": 20,
+      "coverage": "Complete"
+    },
+    {
+      "class": "broad",
+      "warmup_ms": 12.2,
+      "timed_runs_ms": [
+        12.8,
+        10.0,
+        9.5
+      ],
+      "best_ms": 9.5,
+      "ceiling_ms": 400,
+      "candidates": 4170,
+      "results": 20,
+      "coverage": "Complete"
+    },
+    {
+      "class": "prefix3",
+      "warmup_ms": 9.4,
+      "timed_runs_ms": [
+        9.3,
+        9.2,
+        9.3
+      ],
+      "best_ms": 9.2,
+      "ceiling_ms": 400,
+      "candidates": 4170,
+      "results": 20,
+      "coverage": "Complete"
+    },
+    {
+      "class": "mixed",
+      "warmup_ms": 0.4,
+      "timed_runs_ms": [
+        0.3,
+        0.3,
+        0.3
+      ],
+      "best_ms": 0.3,
+      "ceiling_ms": 300,
+      "candidates": 10,
+      "results": 10,
+      "coverage": "Complete"
+    },
+    {
+      "class": "all_rows",
+      "warmup_ms": 12.8,
+      "timed_runs_ms": [
+        13.6,
+        17.0,
+        18.1
+      ],
+      "best_ms": 13.6,
+      "ceiling_ms": 600,
+      "candidates": 5000,
+      "results": 20,
+      "coverage": "Truncated"
+    },
+    {
+      "class": "prefix1",
+      "warmup_ms": 19.3,
+      "timed_runs_ms": [
+        19.7,
+        17.0,
+        18.6
+      ],
+      "best_ms": 17.0,
+      "ceiling_ms": 800,
+      "candidates": 5000,
+      "results": 20,
+      "coverage": "Truncated"
+    }
+  ],
+  "one_million_row_internal_ssd_gate": "pending owner release-stage verification"
+}

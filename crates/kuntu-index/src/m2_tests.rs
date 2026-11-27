@@ -438,6 +438,69 @@ fn requested_scope_cannot_widen_config_even_on_an_early_return() {
     Err(IndexError::EmptyScope)
   ));
 }
+
+#[test]
+fn shared_search_scope_excludes_another_consumers_results_and_build_state() {
+  let (home, strict_config, index) = fixture();
+  let strict_id = index.register_root(&strict_config.roots[0]).unwrap();
+  drop(index);
+
+  let foreign_path = home.path.join("other-consumer");
+  std::fs::create_dir(&foreign_path).unwrap();
+  std::fs::write(foreign_path.join("foreign-file.md"), "foreign").unwrap();
+  let foreign_root = SearchRoot::new(foreign_path);
+  let foreign_config = SearchConfig {
+    roots: vec![foreign_root.clone()],
+  };
+  let mut writer = KuntuIndex::open_shared(home.clone(), false, "other").unwrap();
+  let foreign_id = writer.register_root(&foreign_root).unwrap();
+  assert!(writer.acquire_writer().unwrap());
+  writer.rebuild(&foreign_config).unwrap();
+
+  let query = SearchQuery::new("file");
+  let reader = KuntuIndex::open_shared(home, true, "strict").unwrap();
+  let mixed_config = SearchConfig {
+    roots: vec![strict_config.roots[0].clone(), foreign_root],
+  };
+  let mixed_scope = kuntu_core::SearchScope::new(vec![strict_id, foreign_id]).unwrap();
+  assert!(writer
+    .search_with_metrics(&foreign_config, &query)
+    .unwrap()
+    .results[0]
+    .path
+    .ends_with("foreign-file.md"));
+  let result = reader
+    .search_scoped(
+      &mixed_config,
+      &mixed_scope,
+      &query,
+      SearchOptions::default(),
+    )
+    .unwrap();
+  assert_eq!(result.candidate_count, 1);
+  assert_eq!(result.results.len(), 1);
+  assert!(result.results[0].path.ends_with("visible-file.md"));
+
+  writer.begin_scan(foreign_id).unwrap();
+  assert_eq!(
+    writer
+      .search_with_metrics(&foreign_config, &query)
+      .unwrap()
+      .coverage,
+    CandidateCoverage::Building
+  );
+  for query in [SearchQuery::new(""), query] {
+    let result = reader
+      .search_scoped(
+        &mixed_config,
+        &mixed_scope,
+        &query,
+        SearchOptions::default(),
+      )
+      .unwrap();
+    assert_eq!(result.coverage, CandidateCoverage::Complete, "{query:?}");
+  }
+}
 #[test]
 fn restart_recovery_waits_for_live_holder_then_resumes_persisted_generation() {
   let (h, c, i) = fixture();

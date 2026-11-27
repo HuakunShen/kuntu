@@ -553,7 +553,7 @@ impl KuntuIndex {
           candidate_count: 0,
           results: Vec::new(),
           truncated: false,
-          coverage: if self.has_building(root_ids)? {
+          coverage: if self.has_building(&admission.allowed_roots)? {
             CandidateCoverage::Building
           } else {
             CandidateCoverage::Complete
@@ -728,7 +728,7 @@ impl KuntuIndex {
         let truncated = positives > query.limit;
         profile.sorting_ns += started.elapsed().as_nanos();
         self.search_profile.set(profile);
-        let coverage = if self.has_building(root_ids)? {
+        let coverage = if self.has_building(&scope.allowed_roots)? {
           CandidateCoverage::Building
         } else if candidate_saturated {
           CandidateCoverage::Truncated
