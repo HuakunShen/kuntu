@@ -27,4 +27,8 @@ pub use local_scan::{
   scan_local_directory, scan_local_directory_with_progress, LocalScanCancellation, LocalScanNode,
   LocalScanProgress, LocalScanReport, ScanCoverage, ScanIssue, ScanVolume,
 };
-pub use scanner::{measure_path, scan_directory, IgnoredMode, ScanNode, ScanOptions};
+pub use scanner::{
+  measure_path, scan_directory, scan_directory_cooperative, scan_directory_cooperative_bounded,
+  BoundedScanOutcome, IgnoredMode, ScanBudget, ScanControl, ScanError, ScanNode, ScanOptions,
+  ScanOutcome, ScanProgress,
+};
