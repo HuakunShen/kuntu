@@ -777,6 +777,115 @@ fn r2_shared_query_obeys_request_deadline_on_dense_foreign_miss() {
 }
 
 #[test]
+fn r3_busy_wait_respects_absolute_deadline_and_cancellation() {
+  use std::sync::atomic::{AtomicBool, Ordering};
+  use std::sync::mpsc::sync_channel;
+  use std::time::{Duration, Instant};
+
+  // SQLite WAL normally lets readers pass a writer. Use a rollback-journal
+  // database to force the real SQLite busy retry path on the budget wrapper.
+  let scratch = home("busy-read");
+  let path = scratch.path.join("lock.sqlite");
+  let locker = rusqlite::Connection::open(&path).unwrap();
+  locker
+    .execute_batch("CREATE TABLE probe (value); INSERT INTO probe VALUES(1);")
+    .unwrap();
+  let mut reader = KuntuIndex::open_memory().unwrap();
+  reader.conn.raw = rusqlite::Connection::open(&path).unwrap();
+  reader.shared = true;
+  let read = |index: &KuntuIndex| -> Result<i64> {
+    Ok(
+      index
+        .conn
+        .raw
+        .query_row("SELECT value FROM probe", [], |r| r.get(0))?,
+    )
+  };
+  assert_eq!(read(&reader).unwrap(), 1);
+  locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+  reader.conn.raw.busy_timeout(Duration::ZERO).unwrap();
+  assert!(matches!(read(&reader),
+    Err(IndexError::Engine(rusqlite::Error::SqliteFailure(error, _)))
+      if error.code == rusqlite::ErrorCode::DatabaseBusy
+  ));
+  reader
+    .conn
+    .raw
+    .busy_timeout(Duration::from_secs(5))
+    .unwrap();
+
+  let deadline = Instant::now() + Duration::from_millis(350);
+  reader.set_operation_control(Arc::new(AtomicBool::new(false)), Some(deadline));
+  let result = reader.with_read_budget(|_| {
+    std::thread::sleep(Duration::from_millis(250));
+    read(&reader)
+  });
+  let overrun = Instant::now().saturating_duration_since(deadline);
+  assert!(matches!(result, Err(IndexError::ReadDeadlineExceeded)));
+  assert!(
+    overrun < Duration::from_millis(125),
+    "late lock overrun: {overrun:?}"
+  );
+
+  let cancelled = Arc::new(AtomicBool::new(false));
+  reader.set_operation_control(cancelled.clone(), None);
+  let (starting, started) = sync_channel(1);
+  let (finished, outcome) = sync_channel(1);
+  let worker = std::thread::spawn(move || {
+    let result = reader.with_read_budget(|_| {
+      starting.send(()).unwrap();
+      read(&reader)
+    });
+    finished.send(result).unwrap();
+    reader
+  });
+  started.recv_timeout(Duration::from_secs(1)).unwrap();
+  // The exclusive transaction remains held, so this read cannot complete.
+  assert!(outcome.recv_timeout(Duration::from_millis(25)).is_err());
+  cancelled.store(true, Ordering::Release);
+  assert!(matches!(
+    outcome.recv_timeout(Duration::from_millis(250)).unwrap(),
+    Err(IndexError::Cancelled)
+  ));
+  let mut reader = worker.join().unwrap();
+  locker.execute_batch("ROLLBACK").unwrap();
+  reader.set_operation_control(Arc::new(AtomicBool::new(false)), None);
+  assert_eq!(reader.with_read_budget(|_| read(&reader)).unwrap(), 1);
+  let timeout: i64 = reader
+    .conn
+    .raw
+    .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+    .unwrap();
+  assert_eq!(timeout, 5000);
+}
+
+#[test]
+fn r3_large_authorized_root_keeps_ready_phase_and_count_contract() {
+  let (home, config, writer) = fixture();
+  let root = writer.register_root(&config.roots[0]).unwrap();
+  let tx = writer.conn.begin_writer_txn(false).unwrap();
+  tx.conn
+    .raw
+    .execute(
+      "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<525000)
+     INSERT INTO entries(root_id,path,name,kind) SELECT ?1,?2 || '/' || n,'visible',1 FROM seq",
+      params![root, config.roots[0].path.to_string_lossy()],
+    )
+    .unwrap();
+  block_on(tx.commit()).unwrap();
+  let reader = KuntuIndex::open_shared(home, true, "strict").unwrap();
+  let status = reader.status_with_phase(None);
+  let total = reader.count_entries();
+  assert!(
+    status.is_ok() && total.is_ok(),
+    "status={status:?}; count={total:?}"
+  );
+  let rows = status.unwrap();
+  assert_eq!(rows.len(), 1);
+  assert_eq!(rows[0].1, "ready");
+}
+
+#[test]
 fn shared_search_scope_excludes_another_consumers_results_and_build_state() {
   let (home, strict_config, index) = fixture();
   let strict_id = index.register_root(&strict_config.roots[0]).unwrap();
