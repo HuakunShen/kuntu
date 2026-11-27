@@ -9,6 +9,26 @@ use std::time::Instant;
 static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn observer_counts_collapsed_entries_and_honors_cancellation() {
+  let root = TestDir::new("observed");
+  create_dir_all(root.path.join("ignored/deep")).unwrap();
+  write(root.path.join(".gitignore"), "ignored/\n").unwrap();
+  write(root.path.join("visible"), vec![b'x'; 8192]).unwrap();
+  write(root.path.join("ignored/deep/file"), vec![b'y'; 8192]).unwrap();
+  let mut scan = options(&root);
+  scan.respect_gitignore = true;
+  scan.ignored_mode = IgnoredMode::Summarize;
+  let observer = ScanObserver::default();
+  let tree = scan_directory_observed(scan.clone(), &observer);
+  assert_eq!(observer.files.load(Ordering::Relaxed), 3);
+  assert_eq!(observer.bytes.load(Ordering::Relaxed), tree[0].size);
+  let observer = ScanObserver::default();
+  observer.cancelled.store(true, Ordering::Release);
+  assert!(scan_directory_observed(scan, &observer).is_empty());
+  assert_eq!(observer.files.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn legacy_scan_outcome_remains_exhaustively_matchable() {
   let fixture = TestDir::new("legacy-outcome");
   let outcome = scan_directory_cooperative(options(&fixture), ScanControl::default(), None);

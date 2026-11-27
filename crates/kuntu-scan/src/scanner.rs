@@ -186,6 +186,7 @@ enum ScanTraversalOutcome {
     progress: ScanProgress,
   },
   Cancelled {
+    roots: Vec<ScanNode>,
     progress: ScanProgress,
   },
   Deadline {
@@ -201,7 +202,7 @@ impl From<ScanTraversalOutcome> for ScanOutcome {
   fn from(outcome: ScanTraversalOutcome) -> Self {
     match outcome {
       ScanTraversalOutcome::Completed { roots, progress } => Self::Completed { roots, progress },
-      ScanTraversalOutcome::Cancelled { progress } => Self::Cancelled { progress },
+      ScanTraversalOutcome::Cancelled { progress, .. } => Self::Cancelled { progress },
       ScanTraversalOutcome::Deadline { progress } => Self::Deadline { progress },
       // The legacy entry point supplies no node/byte budget, so this is only
       // a defensive mapping if a future traversal source adds one internally.
@@ -217,7 +218,7 @@ impl From<ScanTraversalOutcome> for BoundedScanOutcome {
   fn from(outcome: ScanTraversalOutcome) -> Self {
     match outcome {
       ScanTraversalOutcome::Completed { roots, progress } => Self::Completed { roots, progress },
-      ScanTraversalOutcome::Cancelled { progress } => Self::Cancelled { progress },
+      ScanTraversalOutcome::Cancelled { progress, .. } => Self::Cancelled { progress },
       ScanTraversalOutcome::Deadline { progress } => Self::Deadline { progress },
       ScanTraversalOutcome::BudgetExceeded { progress } => Self::BudgetExceeded { progress },
       ScanTraversalOutcome::Failed(error) => Self::Failed(error),
@@ -259,6 +260,7 @@ impl TraversalHook for NoopTraversalHook {}
 
 struct WalkContext<'a> {
   control: &'a ScanControl,
+  observer: Option<&'a ScanObserver>,
   options: &'a ScanOptions,
   seen_inodes: SeenInodes,
   seen_dirs: SeenInodes,
@@ -288,20 +290,27 @@ struct NodeState {
 }
 
 impl WalkContext<'_> {
-  fn should_stop(&self) -> bool {
+  fn cancelled(&self) -> bool {
     self.control.is_cancelled()
+      || self
+        .observer
+        .is_some_and(|observer| observer.cancelled.load(Ordering::Acquire))
+  }
+
+  fn should_stop(&self) -> bool {
+    self.cancelled()
       || self.control.budget_exhausted.load(Ordering::Acquire)
       || self
         .deadline
         .is_some_and(|deadline| self.hook.deadline_reached(deadline))
   }
 
-  fn stopped_outcome(&self) -> ScanTraversalOutcome {
+  fn stopped_outcome(&self, roots: Vec<ScanNode>) -> ScanTraversalOutcome {
     let progress = self.control.progress();
     if self.control.budget_exhausted.load(Ordering::Acquire) {
       ScanTraversalOutcome::BudgetExceeded { progress }
-    } else if self.control.is_cancelled() {
-      ScanTraversalOutcome::Cancelled { progress }
+    } else if self.cancelled() {
+      ScanTraversalOutcome::Cancelled { roots, progress }
     } else {
       ScanTraversalOutcome::Deadline { progress }
     }
@@ -411,6 +420,41 @@ impl WalkContext<'_> {
   fn complete(&self) {
     ScanControl::increment(&self.control.completed);
   }
+
+  fn count_bytes(&self, is_dir: bool, bytes: u64) {
+    self.control.add_bytes(bytes);
+    if let Some(observer) = self.observer {
+      observer
+        .files
+        .fetch_add(u64::from(!is_dir), Ordering::Relaxed);
+      observer.bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+  }
+}
+
+/// Live view of a running scan. Set `cancelled` to stop the walk.
+#[derive(Debug, Default)]
+pub struct ScanObserver {
+  pub cancelled: AtomicBool,
+  pub files: AtomicU64,
+  pub bytes: AtomicU64,
+}
+
+/// Scan with live file and allocated-byte counters. If cancelled, only roots
+/// completed before the interruption may be returned. Discard that partial tree.
+pub fn scan_directory_observed(options: ScanOptions, observer: &ScanObserver) -> Vec<ScanNode> {
+  match scan_directory_cooperative_inner(
+    options,
+    ScanControl::default(),
+    None,
+    None,
+    Some(observer),
+    Arc::new(NoopTraversalHook),
+  ) {
+    ScanTraversalOutcome::Completed { roots, .. }
+    | ScanTraversalOutcome::Cancelled { roots, .. } => roots,
+    _ => Vec::new(),
+  }
 }
 
 pub fn scan_directory(options: ScanOptions) -> Vec<ScanNode> {
@@ -432,6 +476,7 @@ pub fn scan_directory_cooperative(
     control,
     deadline,
     None,
+    None,
     Arc::new(NoopTraversalHook),
   )
   .into()
@@ -450,6 +495,7 @@ pub fn scan_directory_cooperative_bounded(
     control,
     deadline,
     Some(budget),
+    None,
     Arc::new(NoopTraversalHook),
   )
   .into()
@@ -462,7 +508,7 @@ fn scan_directory_cooperative_with_hook(
   deadline: Option<Instant>,
   hook: Arc<dyn TraversalHook>,
 ) -> ScanOutcome {
-  scan_directory_cooperative_inner(options, control, deadline, None, hook).into()
+  scan_directory_cooperative_inner(options, control, deadline, None, None, hook).into()
 }
 
 fn scan_directory_cooperative_inner(
@@ -470,10 +516,12 @@ fn scan_directory_cooperative_inner(
   control: ScanControl,
   deadline: Option<Instant>,
   budget: Option<ScanBudget>,
+  observer: Option<&ScanObserver>,
   hook: Arc<dyn TraversalHook>,
 ) -> ScanTraversalOutcome {
   let context = WalkContext {
     control: &control,
+    observer,
     options: &options,
     seen_inodes: new_seen_inodes(),
     seen_dirs: new_seen_inodes(),
@@ -487,10 +535,10 @@ fn scan_directory_cooperative_inner(
 
   for directory in &options.directories {
     if context.should_stop() {
-      return context.stopped_outcome();
+      return context.stopped_outcome(roots);
     }
     if !context.admit(directory) {
-      return context.stopped_outcome();
+      return context.stopped_outcome(roots);
     }
     match scan_path(
       directory,
@@ -504,10 +552,10 @@ fn scan_directory_cooperative_inner(
     ) {
       WalkOutcome::Completed(root) => roots.push(root),
       WalkOutcome::Skipped => {}
-      WalkOutcome::Cancelled => return context.stopped_outcome(),
+      WalkOutcome::Cancelled => return context.stopped_outcome(roots),
       WalkOutcome::Failed(error) => {
         if context.should_stop() {
-          return context.stopped_outcome();
+          return context.stopped_outcome(roots);
         }
         return ScanTraversalOutcome::Failed(error);
       }
@@ -515,7 +563,7 @@ fn scan_directory_cooperative_inner(
   }
 
   if context.should_stop() {
-    return context.stopped_outcome();
+    return context.stopped_outcome(roots);
   }
   ScanTraversalOutcome::Completed {
     roots,
@@ -608,7 +656,7 @@ fn scan_path(
     context.complete();
     return WalkOutcome::Skipped;
   }
-  context.control.add_bytes(own_size);
+  context.count_bytes(is_dir, own_size);
 
   if !is_dir {
     context.complete();
@@ -815,7 +863,7 @@ fn summarize_path_cooperative(path: &Path, context: &WalkContext<'_>) -> WalkOut
     context.complete();
     return WalkOutcome::Skipped;
   }
-  context.control.add_bytes(own_size);
+  context.count_bytes(is_dir, own_size);
 
   let size = if is_dir {
     match summarize_dir_children_cooperative(path, context) {
