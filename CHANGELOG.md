@@ -14,11 +14,17 @@
   revalidation before eviction.
 - Counts protected local scan skips by reason. A deliberately skipped symlink
   no longer marks its parent folder partial or fills the bounded issue list.
+- Cleanup candidates and removal plans reject non-Unicode paths during JSON
+  serialization so executable path identity is preserved. Scan reports can
+  still show lossy display paths.
 - Carries forward the M2 shared store, its writer lease, per-consumer
   `SearchScope`, and the Node `openShared`, `openClient` and `openReadOnly`
   factories. Shared query scope applies before candidate limits. Status and
   counts reflect consumer visibility, with daemon status restricted to its
   current configured roots.
+- Bounds shared SQLite reads with cancellation, a deadline and a VM work
+  limit. Store-wide diagnostics use an explicit local maintenance handle.
+  CLI status honors a supplied `--root` without registering it.
 
 ## v0.5.0 history
 

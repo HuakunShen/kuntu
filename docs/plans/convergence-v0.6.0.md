@@ -114,3 +114,34 @@ Verified source revision `b265947aee1836c82a02f253a43aeccd8f03b3df`.
 | Four-host shared-store smoke | Two runs confirmed one store identity and lease takeover in 4,770 ms and 4,747 ms. The log records both binary SHA-256 hashes. |
 | Release 100k gate | All nine query classes passed. Largest best-of-three time was 10.0 ms. See [v0.6.0.json](../perf/v0.6.0.json). |
 | Remote ancestry | Read-only remote check returned `29245f61` for `main`. The commit is an ancestor of this candidate. |
+
+## Round 3 changes
+
+| Round 2 finding | RED evidence | Change |
+| --- | --- | --- |
+| K1-R2-01 | Executable candidate JSON accepted a non-Unicode path whose display spelling named an existing adjacent directory. The native Linux fixture found both on-disk candidates. | Native cleanup paths stay exact in memory. Serialization rejects non-Unicode candidate and plan paths. A valid path containing a literal replacement character round-trips unchanged. Display-only reports retain their display spelling. The test never executes the plan. |
+| K1-R2-02 | An expired request deadline still returned a shared miss against 50,000 foreign postings. | Shared search, status and entry metrics have a 1,500 ms deadline, clipped to the host deadline, and an approximately 8 million SQLite VM instruction budget. A progress handler checks both limits and cancellation even before SQL yields a row. Rust search loops check the same deadline between batches. A paused dense-miss query permits a concurrent writer commit, then exits on cancellation and leaves the same reader reusable. Successful misses retain the clean-scope baseline. |
+| K1-R2-03 | After another consumer populated 150 rows first, the newly indexed consumer's point probe returned zero. | Shared probes count the first visible row or the first 100 visible rows, with membership filtering before the limit. Shared consumer handles refuse global generation, change polling and integrity checks. `StoreDiagnostics` is the explicit local maintenance entry point used by `kfs store doctor`. |
+| K1-R2-04 | CLI `index status --root B` also printed the previous root A. | CLI status applies the current root intersection when a root is supplied. A status request does not register roots. The unqualified status command lists the consumer's enabled roots. |
+
+The read budget interrupts SQLite between VM instructions. Busy waiting is
+clipped to the remaining read window. An individual operating-system call
+can still run past that window. A budget or deadline error carries no result
+or coverage payload.
+
+### Round 3 verification
+
+The RED source is `353bf6dc0924181f28fe22ddfb4146a6cced5231`.
+The focused GREEN, release builds and Windows cross-check use
+`b14ee7dc423933d8932e89127e3f32b32db62032`. The final workspace, Clippy
+and benchmark logs use `7dc6f455bfa0a4842c1c29c50f66eaf1866af32b`,
+which adds a lint-only change to the daemon regression test.
+
+| Check | Result |
+| --- | --- |
+| Cleanup identity | Native Linux RED and GREEN both exercised two real cleanup candidates distinguished by invalid bytes versus literal U+FFFD. macOS exercised the serialization refusal with a real adjacent candidate because APFS rejects the invalid name. |
+| Locked workspace | 243 passed, 0 failed, 10 ignored on macOS arm64 |
+| Static checks | Strict Clippy passed across the workspace. Windows MSVC x86-64 compiled the scanner and its tests. |
+| Release Node addon | Five tests and TypeScript declaration checks passed. Generated bindings matched Git. |
+| Four-host smoke | Two passes on one shared store with 4,626 ms and 4,623 ms lease takeover. |
+| 100k release gate | Nine query classes passed. The largest best-of-three time was 10.2 ms. See [v0.6.0.json](../perf/v0.6.0.json). |
