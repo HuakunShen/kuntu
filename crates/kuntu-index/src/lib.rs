@@ -51,6 +51,58 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
   futures::executor::block_on(future)
 }
 
+#[cfg(test)]
+thread_local! {
+  /// Counts entry-row writes (inserts and upserts) made by the current thread.
+  pub(crate) static ENTRY_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `Full` rewrites every walked row (rebuild). `Diff` writes only rows that are
+/// new, changed or no longer present (refresh).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BuildMode {
+  Full,
+  Diff,
+}
+
+#[derive(Default)]
+struct DiffCounts {
+  inserted: usize,
+  updated: usize,
+  unchanged: usize,
+  deleted: usize,
+}
+
+struct BuildOutcome {
+  stats: RebuildStats,
+  diff: DiffCounts,
+}
+
+/// One row of a root as stored before a diff refresh.
+#[derive(Clone, Copy)]
+pub(crate) struct KnownRow {
+  pub(crate) id: i64,
+  pub(crate) kind: i64,
+  pub(crate) size: Option<i64>,
+  pub(crate) mtime: Option<i64>,
+  pub(crate) flags: i64,
+}
+
+impl KnownRow {
+  fn matches(&self, entry: &kuntu_crawler::CrawledEntry) -> bool {
+    self.kind == kind_to_int(entry.kind)
+      && self.size == entry.size.and_then(|v| i64::try_from(v).ok())
+      && self.mtime == entry.mtime
+      && self.flags == row_flags(entry)
+  }
+}
+
+fn row_flags(entry: &kuntu_crawler::CrawledEntry) -> i64 {
+  i64::from(entry.decision.hidden)
+    | (i64::from(entry.decision.ignored) * 2)
+    | (i64::from(entry.decision.sensitive) * 4)
+}
+
 /// Error surface of the index. Callers only rely on `Display`; the typed
 /// variants exist so the crate and its tests can distinguish recoverable
 /// states (recreate the file and rebuild) from real engine failures.
@@ -269,14 +321,22 @@ impl KuntuIndex {
     if let Some(legacy) = &mut self.legacy {
       return legacy.rebuild(config).map_err(legacy_error);
     }
+    Ok(self.build_roots(config, BuildMode::Full)?.stats)
+  }
+  fn build_roots(&mut self, config: &SearchConfig, mode: BuildMode) -> Result<BuildOutcome> {
     let mut entries_count = 0;
     let mut skipped = 0;
     let mut errors = Vec::new();
+    let mut diff = DiffCounts::default();
     for root in config.roots.iter().filter(|r| r.enabled) {
       let root_id = if self.shared {
         self.conn.raw.query_row("SELECT r.id FROM roots r JOIN root_consumers c ON c.root_id=r.id WHERE r.path=?1 AND c.consumer=?2 AND c.enabled=1",params![root.path.to_string_lossy(),self.consumer],|r|r.get(0))?
       } else {
         self.register_root(root)?
+      };
+      let mut known = match mode {
+        BuildMode::Full => None,
+        BuildMode::Diff => Some(self.root_rows(root_id)?),
       };
       let gen = self.begin_scan(root_id)?;
       // The unmodified M1 crawler returns a snapshot; SQL batches never span
@@ -289,6 +349,10 @@ impl KuntuIndex {
       skipped += stats.skipped;
       if !stats.errors.is_empty() {
         errors.extend(stats.errors);
+        // Nothing was walked, so every stored row is kept and counted unchanged.
+        if let Some(known) = &known {
+          diff.unchanged += known.len();
+        }
         self.mark_root_dirty(root)?;
         continue;
       }
@@ -310,9 +374,33 @@ impl KuntuIndex {
           self.check_cancelled()?;
           let entry = &entries[offset];
           if !entry.decision.sensitive {
-            let (id, needs_postings) = block_on(insert_entry_tx(&tx, root_id, entry, gen))?;
-            if needs_postings {
-              block_on(insert_terms_tx(&tx, id, &entry.path))?;
+            let write = match known.as_mut() {
+              None => true,
+              Some(known) => {
+                let key = entry.path.to_string_lossy();
+                match known.remove(key.as_ref()) {
+                  Some(row) if row.matches(entry) => {
+                    diff.unchanged += 1;
+                    false
+                  }
+                  Some(_) => {
+                    diff.updated += 1;
+                    true
+                  }
+                  None => {
+                    diff.inserted += 1;
+                    true
+                  }
+                }
+              }
+            };
+            if write {
+              let (id, needs_postings) = block_on(insert_entry_tx(&tx, root_id, entry, gen))?;
+              #[cfg(test)]
+              ENTRY_WRITES.with(|writes| writes.set(writes.get() + 1));
+              if needs_postings {
+                block_on(insert_terms_tx(&tx, id, &entry.path))?;
+              }
             }
             entries_count += 1;
           }
@@ -323,7 +411,6 @@ impl KuntuIndex {
             std::thread::sleep(std::time::Duration::from_millis(ms.parse().unwrap()));
           }
         }
-        tx.conn.raw.execute("UPDATE root_state SET entry_count=(SELECT count(*) FROM entries WHERE root_id=?1) WHERE root_id=?1",params![root_id])?;
         self.check_cancelled()?;
         let commit_evidence = shared::evidence_span();
         block_on(tx.commit())?;
@@ -354,13 +441,25 @@ impl KuntuIndex {
           shared::fault("batch_committed");
         }
       }
-      self.complete_scan(root_id, gen)?;
+      match known {
+        None => self.complete_scan(root_id, gen)?,
+        Some(known) => {
+          // Rows the walk did not see are gone. Unchanged rows were never
+          // touched, so the generation-stamp cleanup in complete_scan must not run.
+          let unseen: Vec<i64> = known.values().map(|row| row.id).collect();
+          diff.deleted += self.delete_unseen_rows(root_id, gen, &unseen)?;
+          self.mark_scan_ready(root_id, gen)?;
+        }
+      }
     }
-    Ok(RebuildStats {
-      roots: config.roots.iter().filter(|r| r.enabled).count(),
-      entries: entries_count,
-      skipped,
-      errors,
+    Ok(BuildOutcome {
+      stats: RebuildStats {
+        roots: config.roots.iter().filter(|r| r.enabled).count(),
+        entries: entries_count,
+        skipped,
+        errors,
+      },
+      diff,
     })
   }
   pub fn refresh(&mut self, config: &SearchConfig) -> Result<RefreshStats> {
@@ -373,24 +472,15 @@ impl KuntuIndex {
     if let Some(legacy) = &mut self.legacy {
       return legacy.refresh(config).map_err(legacy_error);
     }
-    let before = self.snapshot()?;
-    let stats = self.rebuild(config)?;
-    let after = self.snapshot()?;
-    let inserted = after.keys().filter(|p| !before.contains_key(*p)).count();
-    let deleted = before.keys().filter(|p| !after.contains_key(*p)).count();
-    let unchanged = after
-      .iter()
-      .filter(|(p, v)| before.get(*p) == Some(*v))
-      .count();
-    let updated = after.len() - inserted - unchanged;
+    let outcome = self.build_roots(config, BuildMode::Diff)?;
     Ok(RefreshStats {
-      roots: stats.roots,
-      inserted,
-      updated,
-      deleted,
-      unchanged,
-      skipped: stats.skipped,
-      errors: stats.errors,
+      roots: outcome.stats.roots,
+      inserted: outcome.diff.inserted,
+      updated: outcome.diff.updated,
+      deleted: outcome.diff.deleted,
+      unchanged: outcome.diff.unchanged,
+      skipped: outcome.stats.skipped,
+      errors: outcome.stats.errors,
     })
   }
   pub fn repair(&mut self, config: &SearchConfig) -> Result<RepairStats> {
@@ -1345,9 +1435,7 @@ async fn insert_entry_tx(
   entry: &kuntu_crawler::CrawledEntry,
   gen: i64,
 ) -> Result<(i64, bool)> {
-  let flags = i64::from(entry.decision.hidden)
-    | (i64::from(entry.decision.ignored) * 2)
-    | (i64::from(entry.decision.sensitive) * 4);
+  let flags = row_flags(entry);
   tx.execute("INSERT INTO entries(root_id,path,name,extension,kind,size,mtime,flags,scan_gen) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(root_id,path) DO UPDATE SET name=excluded.name,extension=excluded.extension,kind=excluded.kind,size=excluded.size,mtime=excluded.mtime,flags=excluded.flags,scan_gen=excluded.scan_gen",params![root_id,entry.path.to_string_lossy(),entry.path.file_name().and_then(|v|v.to_str()).unwrap_or_default(),entry.path.extension().and_then(|v|v.to_str()).map(str::to_ascii_lowercase),kind_to_int(entry.kind),entry.size.and_then(|v|i64::try_from(v).ok()),entry.mtime,flags,gen]).await?;
   let id = tx.conn.raw.query_row(
     "SELECT id FROM entries WHERE root_id=?1 AND path=?2",
@@ -1713,6 +1801,160 @@ mod tests {
     assert_eq!(stats.dirty_roots, 1);
     assert_eq!(stats.repaired_roots, 1);
     assert!(!status[0].dirty);
+  }
+
+  #[test]
+  fn refresh_rewrites_only_the_changed_entry() {
+    let root = temp_dir("refresh-minimal-write");
+    fs::create_dir_all(&root).unwrap();
+    for n in 0..50 {
+      fs::write(root.join(format!("file-{n:02}.md")), "x\n").unwrap();
+    }
+    let mut index = KuntuIndex::open_memory().unwrap();
+    let config = SearchConfig {
+      roots: vec![SearchRoot::new(&root)],
+    };
+    index.rebuild(&config).unwrap();
+    fs::write(root.join("file-07.md"), "changed, longer content\n").unwrap();
+
+    ENTRY_WRITES.with(|writes| writes.set(0));
+    let stats = index.refresh(&config).unwrap();
+    let writes = ENTRY_WRITES.with(|writes| writes.get());
+    remove_dir_all_if_exists(&root).unwrap();
+
+    assert_eq!(writes, 1);
+    assert_eq!(stats.updated, 1);
+    assert_eq!(stats.inserted, 0);
+    assert_eq!(stats.deleted, 0);
+    // 49 unchanged files plus the root directory.
+    assert_eq!(stats.unchanged, 50);
+  }
+
+  #[test]
+  fn refresh_without_changes_writes_no_entries() {
+    let root = temp_dir("refresh-noop");
+    fs::create_dir_all(&root).unwrap();
+    for n in 0..20 {
+      fs::write(root.join(format!("file-{n:02}.md")), "x\n").unwrap();
+    }
+    let mut index = KuntuIndex::open_memory().unwrap();
+    let config = SearchConfig {
+      roots: vec![SearchRoot::new(&root)],
+    };
+    index.rebuild(&config).unwrap();
+
+    ENTRY_WRITES.with(|writes| writes.set(0));
+    let stats = index.refresh(&config).unwrap();
+    let writes = ENTRY_WRITES.with(|writes| writes.get());
+    remove_dir_all_if_exists(&root).unwrap();
+
+    assert_eq!(writes, 0);
+    assert_eq!(stats.unchanged, 21);
+    assert_eq!(stats.updated + stats.inserted + stats.deleted, 0);
+  }
+
+  #[test]
+  fn refresh_matches_full_rebuild_after_mixed_changes() {
+    let root = temp_dir("refresh-equivalence");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::create_dir_all(root.join("old/inner")).unwrap();
+    fs::write(root.join("sub/keep.md"), "keep\n").unwrap();
+    fs::write(root.join("sub/gone.md"), "gone\n").unwrap();
+    fs::write(root.join("old/inner/child.md"), "child\n").unwrap();
+
+    let mut index = KuntuIndex::open_memory().unwrap();
+    let config = SearchConfig {
+      roots: vec![SearchRoot::new(&root)],
+    };
+    index.rebuild(&config).unwrap();
+
+    fs::remove_file(root.join("sub/gone.md")).unwrap();
+    fs::write(root.join("sub/keep.md"), "keep, now longer\n").unwrap();
+    fs::write(root.join("new.md"), "new\n").unwrap();
+    fs::remove_dir_all(root.join("old")).unwrap();
+    fs::create_dir_all(root.join("fresh")).unwrap();
+    fs::write(root.join("fresh/inside.md"), "inside\n").unwrap();
+
+    let stats = index.refresh(&config).unwrap();
+    let mut fresh = KuntuIndex::open_memory().unwrap();
+    fresh.rebuild(&config).unwrap();
+    let refreshed = index.snapshot().unwrap();
+    let rebuilt = fresh.snapshot().unwrap();
+    let gone_hits = index.search(&config, &SearchQuery::new("gone")).unwrap();
+    remove_dir_all_if_exists(&root).unwrap();
+
+    assert_eq!(refreshed, rebuilt);
+    // gone.md, old/, old/inner/ and old/inner/child.md.
+    assert_eq!(stats.deleted, 4);
+    // new.md, fresh/ and fresh/inside.md.
+    assert_eq!(stats.inserted, 3);
+    assert!(gone_hits.is_empty());
+  }
+
+  #[test]
+  fn refresh_keeps_entry_count_exact_across_batches() {
+    let root = temp_dir("refresh-count");
+    fs::create_dir_all(&root).unwrap();
+    for n in 0..5_001 {
+      fs::write(root.join(format!("file-{n:05}.md")), "x\n").unwrap();
+    }
+    let mut index = KuntuIndex::open_memory().unwrap();
+    let config = SearchConfig {
+      roots: vec![SearchRoot::new(&root)],
+    };
+    index.rebuild(&config).unwrap();
+    assert_eq!(index.status().unwrap()[0].entry_count, 5_002);
+
+    fs::remove_file(root.join("file-00000.md")).unwrap();
+    index.refresh(&config).unwrap();
+    let counted = index.snapshot().unwrap().len();
+    let status_count = index.status().unwrap()[0].entry_count;
+    remove_dir_all_if_exists(&root).unwrap();
+
+    assert_eq!(counted, 5_001);
+    assert_eq!(status_count, counted);
+  }
+
+  #[test]
+  #[ignore = "100k-file timing comparison; run with --ignored --nocapture"]
+  fn refresh_100k_tree_single_file_change_timing() {
+    let root = temp_dir("refresh-100k");
+    for dir in 0..100 {
+      let path = root.join(format!("dir-{dir:03}"));
+      fs::create_dir_all(&path).unwrap();
+      for file in 0..1_000 {
+        fs::write(path.join(format!("file-{file:04}.md")), "x\n").unwrap();
+      }
+    }
+
+    let mut index = KuntuIndex::open_memory().unwrap();
+    let config = SearchConfig {
+      roots: vec![SearchRoot::new(&root)],
+    };
+    let started = std::time::Instant::now();
+    index.rebuild(&config).unwrap();
+    let rebuild_ms = started.elapsed().as_millis();
+
+    fs::write(
+      root.join("dir-050").join("file-0500.md"),
+      "changed content, longer than before\n",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let stats = index.refresh(&config).unwrap();
+    let refresh_ms = started.elapsed().as_millis();
+    remove_dir_all_if_exists(&root).unwrap();
+
+    println!(
+      "KU5_0_TIMING files=100000 rebuild_ms={rebuild_ms} refresh_one_change_ms={refresh_ms} \
+       inserted={} updated={} deleted={} unchanged={}",
+      stats.inserted, stats.updated, stats.deleted, stats.unchanged
+    );
+    assert_eq!(stats.updated, 1);
+    assert_eq!(stats.inserted, 0);
+    assert_eq!(stats.deleted, 0);
+    // 99,999 unchanged files + 100 subdirectories + the root directory.
+    assert_eq!(stats.unchanged, 100_100);
   }
 
   #[test]

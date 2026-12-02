@@ -1,5 +1,6 @@
 //! Shared access, lease capabilities, scan state, additive migration and hosts.
 use super::*;
+#[cfg(test)]
 type EntrySnapshot = HashMap<String, (i64, Option<i64>, Option<i64>)>;
 const REVALIDATION_MARKER: &str = "revalidate-3";
 pub(crate) struct CleanupBatch {
@@ -813,18 +814,24 @@ impl KuntuIndex {
   }
   pub fn complete_scan(&self, root_id: i64, gen: i64) -> Result<()> {
     self.checked(|| {
-    if self.home.is_some() && self.conn.lease.borrow().is_none() {
-      return Err(IndexError::LeaseRequired);
-    }
-    let mut cursor = 0;
-    loop {
-      self.check_cancelled()?;
-      let batch = self.cleanup_stale_batch(root_id, gen, &mut cursor)?;
-      debug_assert!(batch.deleted <= batch.inspected && batch.inspected <= 5000);
-      if batch.done {
-        break;
+      if self.home.is_some() && self.conn.lease.borrow().is_none() {
+        return Err(IndexError::LeaseRequired);
       }
-    }
+      let mut cursor = 0;
+      loop {
+        self.check_cancelled()?;
+        let batch = self.cleanup_stale_batch(root_id, gen, &mut cursor)?;
+        debug_assert!(batch.deleted <= batch.inspected && batch.inspected <= 5000);
+        if batch.done {
+          break;
+        }
+      }
+      self.mark_scan_ready(root_id, gen)
+    })
+  }
+  /// Publishes a finished scan. Stale-row cleanup must already have run.
+  /// Counts the root's rows once here, not after every batch.
+  pub(crate) fn mark_scan_ready(&self, root_id: i64, gen: i64) -> Result<()> {
     fault("before_ready");
     self.check_cancelled()?;
     let tx = self.conn.begin_writer_txn(false)?;
@@ -834,7 +841,63 @@ impl KuntuIndex {
     block_on(tx.commit())?;
     fault("ready_committed");
     Ok(())
-      })
+  }
+  /// Loads one root's rows for a diff refresh, keyed by stored path.
+  pub(crate) fn root_rows(&self, root_id: i64) -> Result<HashMap<String, KnownRow>> {
+    self.check_cancelled()?;
+    let mut statement = self
+      .conn
+      .raw
+      .prepare("SELECT path,id,kind,size,mtime,flags FROM entries WHERE root_id=?1")?;
+    let rows = statement.query_map(params![root_id], |r| {
+      Ok((
+        r.get::<_, String>(0)?,
+        KnownRow {
+          id: r.get(1)?,
+          kind: r.get(2)?,
+          size: r.get(3)?,
+          mtime: r.get(4)?,
+          flags: r.get(5)?,
+        },
+      ))
+    })?;
+    let mut known = HashMap::new();
+    for row in rows {
+      self.check_cancelled()?;
+      let (path, row) = row?;
+      known.insert(path, row);
+    }
+    Ok(known)
+  }
+  /// Deletes the given rows of one root in bounded transactions. Each row is
+  /// deleted by id and the trigger removes its postings.
+  pub(crate) fn delete_unseen_rows(&self, root_id: i64, gen: i64, ids: &[i64]) -> Result<usize> {
+    if self.home.is_some() && self.conn.lease.borrow().is_none() {
+      return Err(IndexError::LeaseRequired);
+    }
+    let mut deleted = 0;
+    let mut offset = 0;
+    while offset < ids.len() {
+      self.check_cancelled()?;
+      let started = std::time::Instant::now();
+      let tx = self.conn.begin_writer_txn(false)?;
+      self.check_scan(root_id, gen)?;
+      let mut rows = 0;
+      while offset < ids.len()
+        && rows < 5_000
+        && (rows == 0 || started.elapsed() < Duration::from_millis(100))
+      {
+        self.check_cancelled()?;
+        deleted += tx.conn.raw.execute(
+          "DELETE FROM entries WHERE id=?1 AND root_id=?2",
+          params![ids[offset], root_id],
+        )?;
+        offset += 1;
+        rows += 1;
+      }
+      block_on(tx.commit())?;
+    }
+    Ok(deleted)
   }
   pub(crate) fn cleanup_stale_batch(
     &self,
@@ -917,6 +980,7 @@ impl KuntuIndex {
     root.include_ignored = r.2;
     Ok(SearchConfig { roots: vec![root] })
   }
+  #[cfg(test)]
   pub(crate) fn snapshot(&self) -> Result<EntrySnapshot> {
     self.check_cancelled()?;
     let mut s = self
