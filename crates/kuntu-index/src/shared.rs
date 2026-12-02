@@ -840,6 +840,15 @@ impl KuntuIndex {
     let tx = self.conn.begin_writer_txn(false)?;
     self.check_scan(root_id, gen)?;
     tx.conn.raw.execute("UPDATE root_state SET status='ready',dirty=0,generation=generation+1,last_full_scan_at=?3,entry_count=(SELECT count(*) FROM entries WHERE root_id=?1) WHERE root_id=?1 AND active_scan_gen=?2",params![root_id,gen,unix_now()])?;
+    // The directory this scan read; a replaced root no longer matches (design 8.5).
+    let root_path: String = tx.conn.raw.query_row(
+      "SELECT path FROM roots WHERE id=?1",
+      params![root_id],
+      |r| r.get(0),
+    )?;
+    if let Some(identity) = crate::incremental::root_identity(std::path::Path::new(&root_path)) {
+      crate::incremental::store_root_identity(&tx.conn.raw, root_id, &identity)?;
+    }
     self.check_cancelled()?;
     block_on(tx.commit())?;
     fault("ready_committed");
@@ -1283,8 +1292,12 @@ impl KuntuIndex {
     };
     for (id, kind, payload, consumer) in items {
       self.check_cancelled()?;
-      let paths: Vec<PathBuf> =
-        serde_json::from_str(&payload).map_err(|e| std::io::Error::other(e.to_string()))?;
+      let paths: Vec<PathBuf> = if kind == "dirty" {
+        let (root, _) = crate::incremental::dirty_payload_decode(&payload)?;
+        vec![root]
+      } else {
+        serde_json::from_str(&payload).map_err(|e| std::io::Error::other(e.to_string()))?
+      };
       self.consumer = consumer;
       // Inbox root state is authoritative only through persisted membership;
       // client-supplied enable/allowance values cannot grant admission.
@@ -1294,6 +1307,10 @@ impl KuntuIndex {
       }
       let config = SearchConfig { roots: trusted };
       let result = match kind.as_str() {
+        "dirty" => match config.roots.first() {
+          Some(root) => self.apply_dirty_request(root, &payload),
+          None => Ok(()),
+        },
         "rebuild" => self.rebuild(&config).map(|_| ()),
         "refresh" => self.refresh(&config).map(|_| ()),
         "repair" => self.repair(&config).map(|_| ()),

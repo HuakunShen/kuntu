@@ -16,6 +16,10 @@ mod read_budget;
 mod shared;
 use kuntu_store::{Home, ReaderGuard};
 mod incremental;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod watch;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use watch::WatchSource;
 mod walk;
 pub use incremental::{
   ChangeBatch, ChangeSource, DirtyScope, EnqueueStats, PendingStats, ReconcileStats, Resume,

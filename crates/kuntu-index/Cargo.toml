@@ -19,6 +19,9 @@ zstd.workspace = true
 nix.workspace = true
 getrandom.workspace = true
 
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+notify = "8.2"
+
 [lib]
 path = "src/lib.rs"
 

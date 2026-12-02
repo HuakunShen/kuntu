@@ -5,9 +5,9 @@ use rusqlite::params;
 use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 
-type EntrySnapshot = HashMap<String, (i64, Option<i64>, Option<i64>)>;
+pub(crate) type EntrySnapshot = HashMap<String, (i64, Option<i64>, Option<i64>)>;
 
-fn temp_dir(name: &str) -> PathBuf {
+pub(crate) fn temp_dir(name: &str) -> PathBuf {
   let nonce = std::time::SystemTime::now()
     .duration_since(std::time::UNIX_EPOCH)
     .unwrap()
@@ -19,7 +19,10 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 /// Builds the tree, indexes it fully, and returns the index with its config.
-fn fixture(name: &str, build: impl FnOnce(&Path)) -> (PathBuf, KuntuIndex, SearchConfig) {
+pub(crate) fn fixture(
+  name: &str,
+  build: impl FnOnce(&Path),
+) -> (PathBuf, KuntuIndex, SearchConfig) {
   let root = temp_dir(name);
   fs::create_dir_all(&root).unwrap();
   build(&root);
@@ -34,7 +37,7 @@ fn fixture(name: &str, build: impl FnOnce(&Path)) -> (PathBuf, KuntuIndex, Searc
 }
 
 /// Runs the queue until it is empty and returns the totals.
-fn drain(index: &mut KuntuIndex) -> ReconcileStats {
+pub(crate) fn drain(index: &mut KuntuIndex) -> ReconcileStats {
   let mut total = ReconcileStats::default();
   loop {
     let step = index.reconcile_pending(10_000).unwrap();
@@ -49,24 +52,24 @@ fn drain(index: &mut KuntuIndex) -> ReconcileStats {
 }
 
 /// The snapshot a full rebuild of the same tree would store.
-fn fresh_snapshot(config: &SearchConfig) -> EntrySnapshot {
+pub(crate) fn fresh_snapshot(config: &SearchConfig) -> EntrySnapshot {
   let mut fresh = KuntuIndex::open_memory().unwrap();
   fresh.rebuild(config).unwrap();
   fresh.snapshot().unwrap()
 }
 
-fn assert_matches_full_rebuild(index: &KuntuIndex, config: &SearchConfig) {
+pub(crate) fn assert_matches_full_rebuild(index: &KuntuIndex, config: &SearchConfig) {
   assert_eq!(index.snapshot().unwrap(), fresh_snapshot(config));
 }
 
-fn root_id_of(index: &KuntuIndex, config: &SearchConfig) -> i64 {
+pub(crate) fn root_id_of(index: &KuntuIndex, config: &SearchConfig) -> i64 {
   index
     .find_root_id(&config.roots[0])
     .unwrap()
     .expect("root registered")
 }
 
-fn dir_scope(path: impl Into<PathBuf>) -> DirtyScope {
+pub(crate) fn dir_scope(path: impl Into<PathBuf>) -> DirtyScope {
   DirtyScope::Directory(path.into())
 }
 
@@ -648,4 +651,124 @@ fn an_unchanged_directory_rescan_writes_nothing() {
   assert_eq!(step.processed, 2);
   assert_eq!(step.writes, 0);
   assert_eq!(step.remaining, 0);
+}
+
+#[test]
+fn replaced_root_directory_forces_a_root_rebuild() {
+  let (root, mut index, config) = fixture("root-replaced", |root| {
+    fs::write(root.join("old.md"), "old\n").unwrap();
+  });
+  // Keep the old root open and renamed away, so the new root cannot reuse its inode.
+  let held = fs::File::open(&root).unwrap();
+  let moved = PathBuf::from(format!("{}-moved", root.display()));
+  fs::rename(&root, &moved).unwrap();
+  fs::create_dir(&root).unwrap();
+  fs::write(root.join("new.md"), "new\n").unwrap();
+
+  index
+    .enqueue_dirty(&config.roots[0], &[dir_scope(&root)], None)
+    .unwrap();
+  let stats = drain(&mut index);
+  let matches = index.snapshot().unwrap() == fresh_snapshot(&config);
+  drop(held);
+  fs::remove_dir_all(&root).unwrap();
+  fs::remove_dir_all(&moved).unwrap();
+
+  assert_eq!(stats.full_rebuilds, 1);
+  assert!(matches);
+}
+
+#[test]
+fn policy_revision_change_forces_a_root_rebuild() {
+  let (root, mut index, config) = fixture("policy-revision", |root| {
+    fs::write(root.join("a.md"), "a\n").unwrap();
+  });
+  index
+    .conn
+    .raw
+    .execute(
+      "UPDATE root_state SET policy_revision=policy_revision+1",
+      [],
+    )
+    .unwrap();
+  index
+    .enqueue_dirty(&config.roots[0], &[dir_scope(&root)], None)
+    .unwrap();
+  let stats = drain(&mut index);
+  let (policy, scanned): (i64, i64) = index
+    .conn
+    .raw
+    .query_row(
+      "SELECT policy_revision,scan_policy_revision FROM root_state",
+      [],
+      |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert_eq!(stats.full_rebuilds, 1);
+  assert_eq!(policy, scanned);
+}
+
+#[test]
+fn incremental_passes_keep_the_root_ready() {
+  let (root, mut index, config) = fixture("ready", |root| {
+    fs::create_dir_all(root.join("sub")).unwrap();
+  });
+  fs::write(root.join("sub/new.md"), "new\n").unwrap();
+  index
+    .enqueue_dirty(&config.roots[0], &[dir_scope(root.join("sub"))], None)
+    .unwrap();
+  drain(&mut index);
+  let status: String = index
+    .conn
+    .raw
+    .query_row("SELECT status FROM root_state", [], |r| r.get(0))
+    .unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert_eq!(status, "ready");
+}
+
+#[test]
+fn non_writer_handoff_is_applied_by_the_writer() {
+  // Stores need a real (non-symlinked) directory, so use the scratch dir the store tests use.
+  let scratch = PathBuf::from(
+    std::env::var_os("KUNTU_TEST_DIR").expect("KUNTU_TEST_DIR under scratch required"),
+  );
+  let base = scratch.join(format!("handoff-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&base);
+  let root = base.join("root");
+  fs::create_dir_all(root.join("x")).unwrap();
+  let config = SearchConfig {
+    roots: vec![SearchRoot::new(&root)],
+  };
+  let home = Home::open(&base.join("home")).unwrap();
+  let mut writer = KuntuIndex::open_shared(home.clone(), false, "strict").unwrap();
+  writer.register_root(&config.roots[0]).unwrap();
+  assert!(writer.acquire_writer().unwrap());
+  writer.rebuild(&config).unwrap();
+
+  // A second process without the lease hands over its scope.
+  let mut client = KuntuIndex::open_shared(home, false, "strict").unwrap();
+  let id = client
+    .submit_dirty(&config.roots[0], &[dir_scope(root.join("x"))])
+    .unwrap();
+  let before = writer.pending(&config.roots[0]).unwrap();
+  writer.drain_requests().unwrap();
+  let state: String = writer
+    .conn
+    .raw
+    .query_row("SELECT state FROM requests WHERE id=?1", params![id], |r| {
+      r.get(0)
+    })
+    .unwrap();
+  let after = writer.pending(&config.roots[0]).unwrap();
+  drop(client);
+  drop(writer);
+  fs::remove_dir_all(&base).unwrap();
+
+  assert_eq!(before.scopes, 0);
+  assert_eq!(state, "done");
+  assert_eq!(after.scopes, 1);
 }

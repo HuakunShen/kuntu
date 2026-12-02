@@ -116,6 +116,49 @@ enum Chain {
   Untrusted,
 }
 
+/// Wire form of a `dirty` request: `{"root": path, "scopes": [[kind, path], ...]}`
+/// with kind `D`, `S` or `W`.
+pub(crate) fn dirty_payload_encode(root: &SearchRoot, scopes: &[DirtyScope]) -> String {
+  let scopes: Vec<serde_json::Value> = scopes
+    .iter()
+    .map(|scope| {
+      let (kind, path) = match scope {
+        DirtyScope::Directory(path) => (REASON_DIRECTORY, path.to_string_lossy().into_owned()),
+        DirtyScope::Subtree(path) => (REASON_SUBTREE, path.to_string_lossy().into_owned()),
+        DirtyScope::WholeRoot => (REASON_WHOLE_ROOT, String::new()),
+      };
+      serde_json::json!([kind, path])
+    })
+    .collect();
+  serde_json::json!({"root": root.path.to_string_lossy(), "scopes": scopes}).to_string()
+}
+
+/// Parses a `dirty` request. Unknown scope kinds are dropped.
+pub(crate) fn dirty_payload_decode(payload: &str) -> Result<(PathBuf, Vec<DirtyScope>)> {
+  let value: serde_json::Value =
+    serde_json::from_str(payload).map_err(|e| std::io::Error::other(e.to_string()))?;
+  let root = PathBuf::from(value["root"].as_str().unwrap_or_default());
+  let scopes = value["scopes"]
+    .as_array()
+    .map(|items| {
+      items
+        .iter()
+        .filter_map(|item| {
+          let kind = item.get(0)?.as_str()?;
+          let path = item.get(1)?.as_str()?;
+          match kind {
+            REASON_DIRECTORY => Some(DirtyScope::Directory(PathBuf::from(path))),
+            REASON_SUBTREE => Some(DirtyScope::Subtree(PathBuf::from(path))),
+            REASON_WHOLE_ROOT => Some(DirtyScope::WholeRoot),
+            _ => None,
+          }
+        })
+        .collect()
+    })
+    .unwrap_or_default();
+  Ok((root, scopes))
+}
+
 struct DiskChild {
   entry: kuntu_crawler::CrawledEntry,
   ident: Option<i64>,
@@ -253,6 +296,34 @@ impl KuntuIndex {
     Ok(stats)
   }
 
+  /// Hands dirty scopes to the writer through the `requests` table (design 8.6).
+  /// Any process may call this. Too many scopes fall back to a `refresh` request.
+  pub fn submit_dirty(&mut self, root: &SearchRoot, scopes: &[DirtyScope]) -> Result<i64> {
+    let (kind, payload) = if scopes.len() > DIRTY_OVERFLOW_LIMIT {
+      (
+        "refresh",
+        serde_json::to_string(&vec![root.path.clone()])
+          .map_err(|e| std::io::Error::other(e.to_string()))?,
+      )
+    } else {
+      ("dirty", dirty_payload_encode(root, scopes))
+    };
+    let tx = self.conn.begin_writer_txn(false)?;
+    tx.conn.raw.execute(
+      "INSERT INTO requests(kind,payload,created_by,created_at) VALUES(?1,?2,?3,?4)",
+      params![kind, payload, self.consumer, unix_now()],
+    )?;
+    let id = tx.conn.raw.last_insert_rowid();
+    block_on(tx.commit())?;
+    Ok(id)
+  }
+
+  /// Applies a `dirty` request for a trusted root. Called by the writer's drain loop.
+  pub(crate) fn apply_dirty_request(&mut self, root: &SearchRoot, payload: &str) -> Result<()> {
+    let (_, scopes) = dirty_payload_decode(payload)?;
+    self.enqueue_dirty(root, &scopes, None).map(|_| ())
+  }
+
   /// What is queued for one root.
   pub fn pending(&self, root: &SearchRoot) -> Result<PendingStats> {
     let Some(root_id) = self.find_root_id(root)? else {
@@ -387,6 +458,12 @@ impl KuntuIndex {
       "DELETE FROM dirty_paths WHERE root_id=?1 AND path=?2 AND queued_at=?3",
       params![root_id, path, seq],
     )?;
+    // A replaced root or a changed policy makes every stored row suspect (design 8.5).
+    if root_changed(&tx.conn.raw, root_id, &root)? {
+      collapse_to_root(&tx.conn.raw, root_id)?;
+      block_on(tx.commit())?;
+      return Ok(ScopeOutcome::default());
+    }
     let mut outcome = ScopeOutcome::default();
     let chain = check_chain(&root, &scope, &policy, &query)?;
     let metadata = std::fs::symlink_metadata(&scope);
@@ -515,6 +592,60 @@ fn collapse_to_root(raw: &rusqlite::Connection, root_id: i64) -> Result<bool> {
     params![root_id, root_path, REASON_WHOLE_ROOT, seq],
   )?;
   Ok(true)
+}
+
+/// Device and inode of the root directory, as text. Only unix has them.
+#[cfg(unix)]
+pub(crate) fn root_identity(root: &Path) -> Option<String> {
+  use std::os::unix::fs::MetadataExt;
+  let metadata = std::fs::symlink_metadata(root).ok()?;
+  Some(format!("{}:{}", metadata.dev(), metadata.ino()))
+}
+#[cfg(not(unix))]
+pub(crate) fn root_identity(_root: &Path) -> Option<String> {
+  None
+}
+
+pub(crate) fn store_root_identity(
+  raw: &rusqlite::Connection,
+  root_id: i64,
+  identity: &str,
+) -> Result<()> {
+  raw.execute(
+    "INSERT INTO meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    params![format!("root_identity:{root_id}"), identity],
+  )?;
+  Ok(())
+}
+
+/// True when the root directory was replaced or the policy revision moved since the last full scan.
+/// A root with no recorded identity records the current one and is trusted once.
+fn root_changed(raw: &rusqlite::Connection, root_id: i64, root: &Path) -> Result<bool> {
+  let (policy, scanned): (i64, i64) = raw.query_row(
+    "SELECT policy_revision,scan_policy_revision FROM root_state WHERE root_id=?1",
+    params![root_id],
+    |r| Ok((r.get(0)?, r.get(1)?)),
+  )?;
+  if policy != scanned {
+    return Ok(true);
+  }
+  let Some(current) = root_identity(root) else {
+    return Ok(false);
+  };
+  let stored: Option<String> = raw
+    .query_row(
+      "SELECT value FROM meta WHERE key=?1",
+      params![format!("root_identity:{root_id}")],
+      |r| r.get(0),
+    )
+    .optional()?;
+  match stored {
+    Some(stored) => Ok(stored != current),
+    None => {
+      store_root_identity(raw, root_id, &current)?;
+      Ok(false)
+    }
+  }
 }
 
 fn has_whole_root(raw: &rusqlite::Connection, root_id: i64) -> Result<bool> {
@@ -953,4 +1084,4 @@ fn check_chain(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
