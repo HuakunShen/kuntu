@@ -123,7 +123,7 @@ fn actual_opens_enforce_skew_before_wal_and_old_writer_steps_down() {
   new
     .conn
     .raw
-    .execute("UPDATE meta SET value=2 WHERE key='min_reader_minor'", [])
+    .execute("UPDATE meta SET value=3 WHERE key='min_reader_minor'", [])
     .unwrap();
   drop(old);
   drop(reader);
@@ -1186,7 +1186,7 @@ fn caller_cannot_claim_a_future_build_minor_to_bypass_writer_floor() {
   tx.conn
     .raw
     .execute(
-      "UPDATE meta SET value=2 WHERE key IN ('schema_minor','min_writer_minor')",
+      "UPDATE meta SET value=3 WHERE key IN ('schema_minor','min_writer_minor')",
       [],
     )
     .unwrap();
@@ -1197,7 +1197,7 @@ fn caller_cannot_claim_a_future_build_minor_to_bypass_writer_floor() {
   drop(ordinary);
   assert!(
     matches!(
-      KuntuIndex::open_shared_minor(h, false, "claimed-future", 2),
+      KuntuIndex::open_shared_minor(h, false, "claimed-future", 3),
       Err(IndexError::SchemaTooNew { .. })
     ),
     "caller-supplied build version bypassed the compiled minor floor"
@@ -1276,7 +1276,7 @@ fn preopened_old_writer_rechecks_after_migration_and_releases_capability() {
   supported
     .conn
     .raw
-    .execute("UPDATE meta SET value=2 WHERE key='min_writer_minor'", [])
+    .execute("UPDATE meta SET value=3 WHERE key='min_writer_minor'", [])
     .unwrap();
   assert!(matches!(
     supported.conn.begin_writer_txn(false),
@@ -1394,7 +1394,7 @@ fn long_lived_rust_readers_recheck_floor_for_search_status_and_probes() {
   let tx = index.conn.begin_writer_txn(false).unwrap();
   tx.conn
     .raw
-    .execute("UPDATE meta SET value=2 WHERE key='min_reader_minor'", [])
+    .execute("UPDATE meta SET value=3 WHERE key='min_reader_minor'", [])
     .unwrap();
   block_on(tx.commit()).unwrap();
   assert!(matches!(
@@ -1567,7 +1567,7 @@ fn holder_service_drops_unusable_capability_after_writer_floor_changes() {
   let tx = control.conn.begin_writer_txn(false).unwrap();
   tx.conn
     .raw
-    .execute("UPDATE meta SET value=2 WHERE key='min_writer_minor'", [])
+    .execute("UPDATE meta SET value=3 WHERE key='min_writer_minor'", [])
     .unwrap();
   block_on(tx.commit()).unwrap();
   let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);

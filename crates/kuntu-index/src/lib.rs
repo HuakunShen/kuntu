@@ -15,7 +15,12 @@ mod engine;
 mod read_budget;
 mod shared;
 use kuntu_store::{Home, ReaderGuard};
+mod incremental;
 mod walk;
+pub use incremental::{
+  ChangeBatch, ChangeSource, DirtyScope, EnqueueStats, PendingStats, ReconcileStats, Resume,
+  SourceCaps, SourceIdentity, StoredCursor, DIRTY_OVERFLOW_LIMIT,
+};
 pub use shared::{Access, StoreDiagnostics, WriterService};
 
 pub type RebuildStats = IndexRebuildStats;
@@ -86,14 +91,16 @@ pub(crate) struct KnownRow {
   pub(crate) size: Option<i64>,
   pub(crate) mtime: Option<i64>,
   pub(crate) flags: i64,
+  pub(crate) dir_ident: Option<i64>,
 }
 
 impl KnownRow {
-  fn matches(&self, entry: &kuntu_crawler::CrawledEntry) -> bool {
+  fn matches(&self, entry: &kuntu_crawler::CrawledEntry, dir_ident: Option<i64>) -> bool {
     self.kind == kind_to_int(entry.kind)
       && self.size == entry.size.and_then(|v| i64::try_from(v).ok())
       && self.mtime == entry.mtime
       && self.flags == row_flags(entry)
+      && self.dir_ident == dir_ident
   }
 }
 
@@ -178,7 +185,7 @@ pub type Result<T> = std::result::Result<T, IndexError>;
 /// yielding candidates here and reports [`CandidateCoverage::Truncated`]
 /// instead of claiming complete coverage over an unbounded root.
 /// Highest schema minor this compiled engine can maintain.
-pub const BUILD_MINOR: i64 = 1;
+pub const BUILD_MINOR: i64 = 2;
 pub const MAX_KFS_CANDIDATE_ROWS: usize = 50_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,7 +306,7 @@ impl KuntuIndex {
       false,
       false,
       "private",
-      0,
+      BUILD_MINOR,
     )
   }
   #[cfg(test)]
@@ -343,7 +350,7 @@ impl KuntuIndex {
       // this blocking walk. Re-read policy after the walk and each commit.
       let crawl_config = self.index_config(root_id)?;
       let crawl_evidence = shared::evidence_span();
-      let (entries, stats) =
+      let (entries, idents, stats) =
         walk::crawl_cancellable(&CrawlOptions::new(crawl_config), &|| self.check_cancelled())?;
       self.check_cancelled()?;
       skipped += stats.skipped;
@@ -379,7 +386,7 @@ impl KuntuIndex {
               Some(known) => {
                 let key = entry.path.to_string_lossy();
                 match known.remove(key.as_ref()) {
-                  Some(row) if row.matches(entry) => {
+                  Some(row) if row.matches(entry, idents[offset]) => {
                     diff.unchanged += 1;
                     false
                   }
@@ -395,7 +402,8 @@ impl KuntuIndex {
               }
             };
             if write {
-              let (id, needs_postings) = block_on(insert_entry_tx(&tx, root_id, entry, gen))?;
+              let (id, needs_postings) =
+                block_on(insert_entry_tx(&tx, root_id, entry, idents[offset], gen))?;
               #[cfg(test)]
               ENTRY_WRITES.with(|writes| writes.set(writes.get() + 1));
               if needs_postings {
@@ -1433,10 +1441,11 @@ async fn insert_entry_tx(
   tx: &engine::Transaction<'_>,
   root_id: i64,
   entry: &kuntu_crawler::CrawledEntry,
+  dir_ident: Option<i64>,
   gen: i64,
 ) -> Result<(i64, bool)> {
   let flags = row_flags(entry);
-  tx.execute("INSERT INTO entries(root_id,path,name,extension,kind,size,mtime,flags,scan_gen) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(root_id,path) DO UPDATE SET name=excluded.name,extension=excluded.extension,kind=excluded.kind,size=excluded.size,mtime=excluded.mtime,flags=excluded.flags,scan_gen=excluded.scan_gen",params![root_id,entry.path.to_string_lossy(),entry.path.file_name().and_then(|v|v.to_str()).unwrap_or_default(),entry.path.extension().and_then(|v|v.to_str()).map(str::to_ascii_lowercase),kind_to_int(entry.kind),entry.size.and_then(|v|i64::try_from(v).ok()),entry.mtime,flags,gen]).await?;
+  tx.execute("INSERT INTO entries(root_id,path,name,extension,kind,size,mtime,flags,scan_gen,dir_ident) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(root_id,path) DO UPDATE SET name=excluded.name,extension=excluded.extension,kind=excluded.kind,size=excluded.size,mtime=excluded.mtime,flags=excluded.flags,scan_gen=excluded.scan_gen,dir_ident=excluded.dir_ident",params![root_id,entry.path.to_string_lossy(),entry.path.file_name().and_then(|v|v.to_str()).unwrap_or_default(),entry.path.extension().and_then(|v|v.to_str()).map(str::to_ascii_lowercase),kind_to_int(entry.kind),entry.size.and_then(|v|i64::try_from(v).ok()),entry.mtime,flags,gen,dir_ident]).await?;
   let id = tx.conn.raw.query_row(
     "SELECT id FROM entries WHERE root_id=?1 AND path=?2",
     params![root_id, entry.path.to_string_lossy()],
@@ -1604,10 +1613,10 @@ pub fn match_names(matches: &[MatchKind]) -> Vec<&'static str> {
 
 const SCHEMA_DDL: &str = "
 CREATE TABLE meta(key TEXT PRIMARY KEY,value NOT NULL) WITHOUT ROWID;
-INSERT INTO meta VALUES('schema_epoch',3),('schema_minor',0),('min_reader_minor',0),('min_writer_minor',0),('generation',0),('policy_hash','1'),('store_id','private');
+INSERT INTO meta VALUES('schema_epoch',3),('schema_minor',0),('min_reader_minor',0),('min_writer_minor',0),('generation',0),('policy_hash','1'),('store_id','private'),('dirty_seq',0);
 CREATE TABLE roots(id INTEGER PRIMARY KEY,path TEXT NOT NULL UNIQUE,enabled INTEGER NOT NULL,priority INTEGER NOT NULL DEFAULT 0,include_hidden INTEGER NOT NULL DEFAULT 0,include_ignored INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL);
 CREATE TABLE root_consumers(root_id INTEGER REFERENCES roots(id),consumer TEXT,priority INTEGER NOT NULL,include_hidden INTEGER NOT NULL,include_ignored INTEGER NOT NULL,enabled INTEGER NOT NULL,PRIMARY KEY(root_id,consumer)) WITHOUT ROWID;
-CREATE TABLE entries(id INTEGER PRIMARY KEY,root_id INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,path TEXT NOT NULL,name TEXT NOT NULL,extension TEXT,kind INTEGER NOT NULL,size INTEGER,mtime INTEGER,flags INTEGER NOT NULL DEFAULT 0,scan_gen INTEGER NOT NULL DEFAULT 0,UNIQUE(root_id,path));
+CREATE TABLE entries(id INTEGER PRIMARY KEY,root_id INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,path TEXT NOT NULL,name TEXT NOT NULL,extension TEXT,kind INTEGER NOT NULL,size INTEGER,mtime INTEGER,flags INTEGER NOT NULL DEFAULT 0,scan_gen INTEGER NOT NULL DEFAULT 0,dir_ident INTEGER,UNIQUE(root_id,path));
 CREATE TABLE name_postings(term TEXT,entry_id INTEGER,PRIMARY KEY(term,entry_id)) WITHOUT ROWID;
 CREATE TABLE path_postings(term TEXT,entry_id INTEGER,PRIMARY KEY(term,entry_id)) WITHOUT ROWID;
 CREATE TABLE reverse_postings(entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,encoded BLOB NOT NULL);

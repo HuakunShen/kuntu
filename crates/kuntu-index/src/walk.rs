@@ -5,12 +5,25 @@ use kuntu_crawler::{CrawlOptions, CrawlStats, CrawledEntry};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
+/// Directory identity stored in `entries.dir_ident`. Files carry none.
+#[cfg(unix)]
+pub(crate) fn dir_identity(metadata: &std::fs::Metadata) -> Option<i64> {
+  use std::os::unix::fs::MetadataExt;
+  metadata.is_dir().then(|| metadata.ino() as i64)
+}
+#[cfg(not(unix))]
+pub(crate) fn dir_identity(_metadata: &std::fs::Metadata) -> Option<i64> {
+  None
+}
+
+/// Entries, their directory identities (aligned by index), and crawl stats.
 pub(crate) fn crawl_cancellable(
   options: &CrawlOptions,
   check: &impl Fn() -> Result<()>,
-) -> Result<(Vec<CrawledEntry>, CrawlStats)> {
+) -> Result<(Vec<CrawledEntry>, Vec<Option<i64>>, CrawlStats)> {
   let policy = PathPolicy::new(options.config.clone());
   let mut entries = Vec::new();
+  let mut idents = Vec::new();
   let mut stats = CrawlStats {
     visited: 0,
     yielded: 0,
@@ -25,10 +38,11 @@ pub(crate) fn crawl_cancellable(
       &policy,
       check,
       &mut entries,
+      &mut idents,
       &mut stats,
     )?;
   }
-  Ok((entries, stats))
+  Ok((entries, idents, stats))
 }
 fn visit(
   path: &Path,
@@ -37,6 +51,7 @@ fn visit(
   policy: &PathPolicy,
   check: &impl Fn() -> Result<()>,
   entries: &mut Vec<CrawledEntry>,
+  idents: &mut Vec<Option<i64>>,
   stats: &mut CrawlStats,
 ) -> Result<()> {
   check()?;
@@ -66,6 +81,7 @@ fn visit(
     .ok()
     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
     .and_then(|d| i64::try_from(d.as_secs()).ok());
+  idents.push(dir_identity(&metadata));
   entries.push(CrawledEntry {
     path: decision.path.clone(),
     kind,
@@ -93,6 +109,7 @@ fn visit(
           policy,
           check,
           entries,
+          idents,
           stats,
         )?,
         Err(e) => stats.errors.push(format!("{}: {e}", path.display())),

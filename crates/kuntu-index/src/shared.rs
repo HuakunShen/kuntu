@@ -654,6 +654,9 @@ impl KuntuIndex {
       if current < 1 && self.conn.minor >= 1 && self.home.is_some() {
         self.migrate(1)?;
       }
+      if current < 2 && self.conn.minor >= 2 && self.home.is_some() {
+        self.migrate(2)?;
+      }
       self.reconcile_sensitive_policy()?;
       Ok(())
     })();
@@ -848,7 +851,7 @@ impl KuntuIndex {
     let mut statement = self
       .conn
       .raw
-      .prepare("SELECT path,id,kind,size,mtime,flags FROM entries WHERE root_id=?1")?;
+      .prepare("SELECT path,id,kind,size,mtime,flags,dir_ident FROM entries WHERE root_id=?1")?;
     let rows = statement.query_map(params![root_id], |r| {
       Ok((
         r.get::<_, String>(0)?,
@@ -858,6 +861,7 @@ impl KuntuIndex {
           size: r.get(3)?,
           mtime: r.get(4)?,
           flags: r.get(5)?,
+          dir_ident: r.get(6)?,
         },
       ))
     })?;
@@ -1331,13 +1335,13 @@ impl KuntuIndex {
       .lock("migrate.lock", true)?
       .ok_or(IndexError::LeaseRequired)?;
     let tx = self.conn.begin_writer_txn(true)?;
-    let current: i64 =
+    let mut current: i64 =
       tx.conn
         .raw
         .query_row("SELECT value FROM meta WHERE key='schema_minor'", [], |r| {
           r.get(0)
         })?;
-    if target == 1 && current == 0 {
+    if current < 1 && target >= 1 {
       tx.conn
         .raw
         .execute_batch("CREATE TABLE additive_example(id INTEGER PRIMARY KEY, value TEXT);")?;
@@ -1346,7 +1350,32 @@ impl KuntuIndex {
         "UPDATE meta SET value=1 WHERE key IN ('schema_minor','min_writer_minor')",
         [],
       )?;
-    } else if current != target {
+      current = 1;
+    }
+    if current < 2 && target >= 2 {
+      // Nullable directory identity (design 8.3). Old rows stay NULL; a NULL
+      // identity on a directory is treated as "unknown" and re-checked. Fresh
+      // stores already carry the column in the base DDL, so add it only when missing.
+      let has_column = {
+        let mut info = tx.conn.raw.prepare("PRAGMA table_info(entries)")?;
+        let names = info
+          .query_map([], |r| r.get::<_, String>(1))?
+          .collect::<rusqlite::Result<Vec<_>>>()?;
+        names.iter().any(|name| name == "dir_ident")
+      };
+      if !has_column {
+        tx.conn
+          .raw
+          .execute_batch("ALTER TABLE entries ADD COLUMN dir_ident INTEGER;")?;
+      }
+      fault("migration_ddl");
+      tx.conn.raw.execute(
+        "UPDATE meta SET value=2 WHERE key IN ('schema_minor','min_writer_minor')",
+        [],
+      )?;
+      current = 2;
+    }
+    if current != target {
       return Err(IndexError::StaleScan);
     }
     block_on(tx.commit())

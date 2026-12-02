@@ -1,0 +1,651 @@
+//! Synthetic-event tests for the KU-5 engine. Filesystem fixtures live in the OS temp
+//! directory; no test touches a real Kuntu home.
+use super::*;
+use rusqlite::params;
+use std::collections::{BTreeSet, VecDeque};
+use std::fs;
+
+type EntrySnapshot = HashMap<String, (i64, Option<i64>, Option<i64>)>;
+
+fn temp_dir(name: &str) -> PathBuf {
+  let nonce = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .unwrap()
+    .as_nanos();
+  std::env::temp_dir().join(format!(
+    "kuntu-engine-{name}-{nonce}-{}",
+    std::process::id()
+  ))
+}
+
+/// Builds the tree, indexes it fully, and returns the index with its config.
+fn fixture(name: &str, build: impl FnOnce(&Path)) -> (PathBuf, KuntuIndex, SearchConfig) {
+  let root = temp_dir(name);
+  fs::create_dir_all(&root).unwrap();
+  build(&root);
+  let config = SearchConfig {
+    roots: vec![SearchRoot::new(&root)],
+  };
+  // Use the normalized root: scopes must start with the stored root path.
+  let root = config.roots[0].path.clone();
+  let mut index = KuntuIndex::open_memory().unwrap();
+  index.rebuild(&config).unwrap();
+  (root, index, config)
+}
+
+/// Runs the queue until it is empty and returns the totals.
+fn drain(index: &mut KuntuIndex) -> ReconcileStats {
+  let mut total = ReconcileStats::default();
+  loop {
+    let step = index.reconcile_pending(10_000).unwrap();
+    total.processed += step.processed;
+    total.writes += step.writes;
+    total.full_rebuilds += step.full_rebuilds;
+    if step.remaining == 0 || step.processed == 0 {
+      total.remaining = step.remaining;
+      return total;
+    }
+  }
+}
+
+/// The snapshot a full rebuild of the same tree would store.
+fn fresh_snapshot(config: &SearchConfig) -> EntrySnapshot {
+  let mut fresh = KuntuIndex::open_memory().unwrap();
+  fresh.rebuild(config).unwrap();
+  fresh.snapshot().unwrap()
+}
+
+fn assert_matches_full_rebuild(index: &KuntuIndex, config: &SearchConfig) {
+  assert_eq!(index.snapshot().unwrap(), fresh_snapshot(config));
+}
+
+fn root_id_of(index: &KuntuIndex, config: &SearchConfig) -> i64 {
+  index
+    .find_root_id(&config.roots[0])
+    .unwrap()
+    .expect("root registered")
+}
+
+fn dir_scope(path: impl Into<PathBuf>) -> DirtyScope {
+  DirtyScope::Directory(path.into())
+}
+
+struct Synthetic {
+  identity: SourceIdentity,
+  caps: SourceCaps,
+  batches: VecDeque<ChangeBatch>,
+  resume: Resume,
+}
+
+impl Synthetic {
+  fn new(batches: Vec<ChangeBatch>) -> Self {
+    Self {
+      identity: identity("v1", Some("j1")),
+      caps: SourceCaps {
+        persistent_cursor: true,
+        reports_names: false,
+        recursive: true,
+      },
+      batches: batches.into(),
+      resume: Resume::Continued,
+    }
+  }
+}
+
+impl ChangeSource for Synthetic {
+  fn identity(&self) -> SourceIdentity {
+    self.identity.clone()
+  }
+  fn capabilities(&self) -> SourceCaps {
+    self.caps
+  }
+  fn resume(&mut self, _root: &Path, _from: Option<&StoredCursor>) -> Result<Resume> {
+    Ok(self.resume.clone())
+  }
+  fn next_batch(&mut self, _deadline: std::time::Instant) -> Result<Option<ChangeBatch>> {
+    Ok(self.batches.pop_front())
+  }
+}
+
+fn identity(volume: &str, journal: Option<&str>) -> SourceIdentity {
+  SourceIdentity {
+    backend: "synthetic".to_string(),
+    volume_id: volume.to_string(),
+    journal_id: journal.map(str::to_string),
+  }
+}
+
+#[test]
+fn direct_children_seek_skips_subtrees_and_keeps_byte_order() {
+  let (root, index, config) = fixture("seek", |root| {
+    fs::create_dir_all(root.join("a")).unwrap();
+    fs::write(root.join("a/child.md"), "x").unwrap();
+    fs::create_dir_all(root.join("a-foo")).unwrap();
+    fs::write(root.join("a-foo/x.md"), "x").unwrap();
+    fs::write(root.join("a0"), "x").unwrap();
+    fs::create_dir_all(root.join("b/deep")).unwrap();
+    fs::write(root.join("b/deep/y.md"), "x").unwrap();
+  });
+  let root_key = root.to_string_lossy().into_owned();
+  let children: BTreeSet<String> =
+    direct_children(&index.conn.raw, root_id_of(&index, &config), &root_key)
+      .unwrap()
+      .into_keys()
+      .collect();
+  fs::remove_dir_all(&root).unwrap();
+
+  let expected: BTreeSet<String> = ["a", "a-foo", "a0", "b"]
+    .iter()
+    .map(|name| root.join(name).to_string_lossy().into_owned())
+    .collect();
+  assert_eq!(children, expected);
+}
+
+#[test]
+fn synthetic_events_match_a_full_rebuild_after_mixed_changes() {
+  let (root, mut index, config) = fixture("equivalence", |root| {
+    fs::create_dir_all(root.join("dir1/sub")).unwrap();
+    fs::create_dir_all(root.join("dir2")).unwrap();
+    fs::write(root.join("keep.md"), "keep\n").unwrap();
+    fs::write(root.join("gone.md"), "gone\n").unwrap();
+    fs::write(root.join("dir1/a.md"), "a\n").unwrap();
+    fs::write(root.join("dir1/sub/b.md"), "b\n").unwrap();
+    fs::write(root.join("dir2/c.md"), "c\n").unwrap();
+  });
+
+  fs::remove_file(root.join("gone.md")).unwrap();
+  fs::write(root.join("keep.md"), "keep, now longer\n").unwrap();
+  fs::write(root.join("new.md"), "new\n").unwrap();
+  fs::remove_dir_all(root.join("dir1/sub")).unwrap();
+  fs::create_dir_all(root.join("dir1/sub2")).unwrap();
+  fs::write(root.join("dir1/sub2/d.md"), "d\n").unwrap();
+  fs::rename(root.join("dir2/c.md"), root.join("moved.md")).unwrap();
+  fs::create_dir_all(root.join("fresh")).unwrap();
+  fs::write(root.join("fresh/e.md"), "e\n").unwrap();
+
+  // What the events report: each changed entry's parent directory.
+  index
+    .enqueue_dirty(
+      &config.roots[0],
+      &[
+        dir_scope(&root),
+        dir_scope(root.join("dir1")),
+        dir_scope(root.join("dir2")),
+        dir_scope(root.join("fresh")),
+      ],
+      None,
+    )
+    .unwrap();
+  let stats = drain(&mut index);
+  let matches = index.snapshot().unwrap() == fresh_snapshot(&config);
+  fs::remove_dir_all(&root).unwrap();
+
+  assert!(matches, "incremental result differs from a full rebuild");
+  assert_eq!(stats.remaining, 0);
+}
+
+#[test]
+fn replaced_directory_at_the_same_path_is_rescanned() {
+  let (root, mut index, config) = fixture("replace", |root| {
+    fs::create_dir_all(root.join("dir")).unwrap();
+    fs::write(root.join("dir/old.md"), "old\n").unwrap();
+  });
+  // Holding the old directory open keeps its inode, so the replacement gets a new identity.
+  let held = fs::File::open(root.join("dir")).unwrap();
+  fs::remove_dir_all(root.join("dir")).unwrap();
+  fs::create_dir(root.join("dir")).unwrap();
+  fs::write(root.join("dir/new.md"), "new\n").unwrap();
+
+  index
+    .enqueue_dirty(&config.roots[0], &[dir_scope(&root)], None)
+    .unwrap();
+  drain(&mut index);
+  drop(held);
+
+  let snapshot = index.snapshot().unwrap();
+  let old_present = snapshot.keys().any(|path| path.ends_with("old.md"));
+  let new_present = snapshot.keys().any(|path| path.ends_with("new.md"));
+  let matches = snapshot == fresh_snapshot(&config);
+  fs::remove_dir_all(&root).unwrap();
+
+  assert!(!old_present);
+  assert!(new_present);
+  assert!(matches);
+}
+
+#[test]
+fn directory_replaced_by_a_file_drops_its_old_contents() {
+  let (root, mut index, config) = fixture("type-change", |root| {
+    fs::create_dir_all(root.join("thing")).unwrap();
+    fs::write(root.join("thing/inner.md"), "inner\n").unwrap();
+  });
+  fs::remove_dir_all(root.join("thing")).unwrap();
+  fs::write(root.join("thing"), "now a file\n").unwrap();
+
+  index
+    .enqueue_dirty(&config.roots[0], &[dir_scope(&root)], None)
+    .unwrap();
+  drain(&mut index);
+  let matches = index.snapshot().unwrap() == fresh_snapshot(&config);
+  fs::remove_dir_all(&root).unwrap();
+
+  assert!(matches);
+}
+
+#[test]
+fn vanished_directory_is_removed_through_its_parent() {
+  let (root, mut index, config) = fixture("vanished", |root| {
+    fs::create_dir_all(root.join("gone_dir/inner")).unwrap();
+    fs::write(root.join("gone_dir/inner/x.md"), "x\n").unwrap();
+  });
+  fs::remove_dir_all(root.join("gone_dir")).unwrap();
+
+  // Only the vanished directory is reported. The engine must re-list its parent.
+  index
+    .enqueue_dirty(&config.roots[0], &[dir_scope(root.join("gone_dir"))], None)
+    .unwrap();
+  drain(&mut index);
+  let leftovers = index
+    .snapshot()
+    .unwrap()
+    .keys()
+    .filter(|path| path.contains("gone_dir"))
+    .count();
+  let matches = index.snapshot().unwrap() == fresh_snapshot(&config);
+  fs::remove_dir_all(&root).unwrap();
+
+  assert_eq!(leftovers, 0);
+  assert!(matches);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_ancestor_is_never_followed_and_marks_the_root_dirty() {
+  let outside = temp_dir("outside");
+  fs::create_dir_all(&outside).unwrap();
+  fs::write(outside.join("secret.md"), "secret\n").unwrap();
+  let (root, mut index, config) = fixture("symlink", |root| {
+    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+  });
+  fs::write(outside.join("new-secret.md"), "more\n").unwrap();
+
+  index
+    .enqueue_dirty(
+      &config.roots[0],
+      &[dir_scope(root.join("link").join("inner"))],
+      None,
+    )
+    .unwrap();
+  drain(&mut index);
+  let dirty = index.status().unwrap()[0].dirty;
+  let leaked = index
+    .snapshot()
+    .unwrap()
+    .keys()
+    .any(|path| path.contains("secret"));
+  fs::remove_dir_all(&root).unwrap();
+  fs::remove_dir_all(&outside).unwrap();
+
+  assert!(!leaked);
+  assert!(dirty);
+}
+
+// APFS refuses non-UTF-8 file names, so this can only run where the filesystem allows them.
+#[cfg(target_os = "linux")]
+#[test]
+fn non_utf8_name_blocks_deletes_in_its_directory() {
+  use std::ffi::OsStr;
+  use std::os::unix::ffi::OsStrExt;
+  let (root, mut index, config) = fixture("non-utf8", |root| {
+    fs::write(root.join("keep.md"), "keep\n").unwrap();
+    fs::write(root.join("gone.md"), "gone\n").unwrap();
+  });
+  fs::remove_file(root.join("gone.md")).unwrap();
+  fs::write(root.join(OsStr::from_bytes(b"bad\xff.md")), "bad\n").unwrap();
+
+  index
+    .enqueue_dirty(&config.roots[0], &[dir_scope(&root)], None)
+    .unwrap();
+  drain(&mut index);
+  let still_stored = index
+    .snapshot()
+    .unwrap()
+    .keys()
+    .any(|path| path.ends_with("gone.md"));
+  let dirty = index.status().unwrap()[0].dirty;
+  fs::remove_dir_all(&root).unwrap();
+
+  // The stored path is lossy, so a delete could hit the wrong row. Keep it and mark the root.
+  assert!(still_stored);
+  assert!(dirty);
+}
+
+#[test]
+fn overflowing_queue_collapses_to_one_root_scope_and_rebuilds() {
+  let (root, mut index, config) = fixture("overflow", |root| {
+    fs::write(root.join("file.md"), "x\n").unwrap();
+  });
+  let scopes: Vec<DirtyScope> = (0..=DIRTY_OVERFLOW_LIMIT)
+    .map(|n| dir_scope(root.join(format!("d{n}"))))
+    .collect();
+  let enqueued = index
+    .enqueue_dirty(&config.roots[0], &scopes, None)
+    .unwrap();
+  let pending = index.pending(&config.roots[0]).unwrap();
+  let stats = drain(&mut index);
+  let matches = index.snapshot().unwrap() == fresh_snapshot(&config);
+  fs::remove_dir_all(&root).unwrap();
+
+  assert!(enqueued.collapsed_to_root);
+  assert!(pending.whole_root);
+  assert_eq!(pending.scopes, 1);
+  assert_eq!(stats.full_rebuilds, 1);
+  assert_eq!(stats.remaining, 0);
+  assert!(matches);
+}
+
+#[test]
+fn pending_subtree_covers_a_descendant_scope() {
+  let (root, mut index, config) = fixture("cover", |root| {
+    fs::create_dir_all(root.join("a/b")).unwrap();
+  });
+  index
+    .enqueue_dirty(
+      &config.roots[0],
+      &[DirtyScope::Subtree(root.join("a"))],
+      None,
+    )
+    .unwrap();
+  index
+    .enqueue_dirty(&config.roots[0], &[dir_scope(root.join("a/b"))], None)
+    .unwrap();
+  let pending = index.pending(&config.roots[0]).unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert_eq!(pending.scopes, 1);
+  assert!(!pending.whole_root);
+}
+
+#[test]
+fn reconcile_respects_its_budget_and_leaves_the_rest_queued() {
+  let (root, mut index, config) = fixture("budget", |root| {
+    for name in ["a", "b", "c"] {
+      fs::create_dir_all(root.join(name)).unwrap();
+    }
+  });
+  index
+    .enqueue_dirty(
+      &config.roots[0],
+      &[
+        dir_scope(root.join("a")),
+        dir_scope(root.join("b")),
+        dir_scope(root.join("c")),
+      ],
+      None,
+    )
+    .unwrap();
+  let step = index.reconcile_pending(1).unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert_eq!(step.processed, 1);
+  assert_eq!(step.remaining, 2);
+}
+
+#[test]
+fn batch_stores_the_cursor_with_its_scopes() {
+  let (root, mut index, config) = fixture("cursor", |_| {});
+  let stats = index
+    .ingest_batch(
+      &config.roots[0],
+      &identity("v1", Some("j1")),
+      ChangeBatch {
+        scopes: vec![dir_scope(&root)],
+        cursor: Some("42".to_string()),
+        lossy: None,
+      },
+    )
+    .unwrap();
+  let stored = index.stored_cursor(&config.roots[0]).unwrap();
+  let pending = index.pending(&config.roots[0]).unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert!(!stats.collapsed_to_root);
+  assert_eq!(pending.scopes, 1);
+  assert_eq!(
+    stored,
+    Some(StoredCursor {
+      identity: identity("v1", Some("j1")),
+      position: Some("42".to_string()),
+    })
+  );
+}
+
+#[test]
+fn identity_change_and_lossy_batches_collapse_to_the_root() {
+  let (root, mut index, config) = fixture("trust", |_| {});
+  index
+    .ingest_batch(
+      &config.roots[0],
+      &identity("v1", Some("j1")),
+      ChangeBatch {
+        scopes: vec![dir_scope(&root)],
+        cursor: Some("1".to_string()),
+        lossy: None,
+      },
+    )
+    .unwrap();
+  drain(&mut index);
+
+  // A different volume identity cannot resume from the stored position.
+  index
+    .ingest_batch(
+      &config.roots[0],
+      &identity("v2", Some("j9")),
+      ChangeBatch {
+        scopes: vec![dir_scope(&root)],
+        cursor: Some("2".to_string()),
+        lossy: None,
+      },
+    )
+    .unwrap();
+  let after_identity = index.pending(&config.roots[0]).unwrap();
+  let stored_after_identity = index.stored_cursor(&config.roots[0]).unwrap().unwrap();
+  drain(&mut index);
+
+  // A lossy batch says events may be missing. The position must not be kept.
+  index
+    .ingest_batch(
+      &config.roots[0],
+      &identity("v2", Some("j9")),
+      ChangeBatch {
+        scopes: vec![dir_scope(&root)],
+        cursor: Some("9".to_string()),
+        lossy: Some("kernel dropped events".to_string()),
+      },
+    )
+    .unwrap();
+  let after_lossy = index.pending(&config.roots[0]).unwrap();
+  let stored_after_lossy = index.stored_cursor(&config.roots[0]).unwrap().unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert!(after_identity.whole_root);
+  assert_eq!(stored_after_identity.position, None);
+  assert!(after_lossy.whole_root);
+  assert_eq!(after_lossy.scopes, 1);
+  assert_eq!(stored_after_lossy.position, None);
+}
+
+#[test]
+fn resume_without_a_stored_position_queues_a_root_rebuild() {
+  let (root, mut index, config) = fixture("resume", |_| {});
+  let mut source = Synthetic::new(vec![]);
+
+  let verdict = index.resume_source(&config.roots[0], &mut source).unwrap();
+  let pending = index.pending(&config.roots[0]).unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert!(matches!(verdict, Resume::Gap(_)));
+  assert!(pending.whole_root);
+}
+
+#[test]
+fn resume_continues_from_a_stored_position_without_queuing() {
+  let (root, mut index, config) = fixture("resume-ok", |_| {});
+  index
+    .ingest_batch(
+      &config.roots[0],
+      &identity("v1", Some("j1")),
+      ChangeBatch {
+        scopes: vec![],
+        cursor: Some("7".to_string()),
+        lossy: None,
+      },
+    )
+    .unwrap();
+  let mut source = Synthetic::new(vec![]);
+
+  let verdict = index.resume_source(&config.roots[0], &mut source).unwrap();
+  let pending = index.pending(&config.roots[0]).unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert_eq!(verdict, Resume::Continued);
+  assert_eq!(pending.scopes, 0);
+}
+
+#[test]
+fn pump_stores_every_ready_batch() {
+  let (root, mut index, config) = fixture("pump", |root| {
+    fs::create_dir_all(root.join("p")).unwrap();
+  });
+  let mut source = Synthetic::new(vec![
+    ChangeBatch {
+      scopes: vec![dir_scope(root.join("p"))],
+      cursor: Some("1".to_string()),
+      lossy: None,
+    },
+    ChangeBatch {
+      scopes: vec![dir_scope(root.join("p"))],
+      cursor: Some("2".to_string()),
+      lossy: None,
+    },
+  ]);
+  let batches = index.pump_source(&config.roots[0], &mut source).unwrap();
+  let stored = index.stored_cursor(&config.roots[0]).unwrap().unwrap();
+  let pending = index.pending(&config.roots[0]).unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert_eq!(batches, 2);
+  assert_eq!(stored.position, Some("2".to_string()));
+  assert_eq!(pending.scopes, 1);
+}
+
+#[test]
+fn minor_one_store_gains_the_directory_identity_column_on_open() {
+  // Stores need a real (non-symlinked) directory, so use the scratch dir the store tests use.
+  let scratch = PathBuf::from(
+    std::env::var_os("KUNTU_TEST_DIR").expect("KUNTU_TEST_DIR under scratch required"),
+  );
+  let base = scratch.join(format!("migrate-{}", std::process::id()));
+  let _ = fs::remove_dir_all(&base);
+  fs::create_dir_all(&base).unwrap();
+  let root = base.join("root");
+  fs::create_dir_all(root.join("d")).unwrap();
+  fs::write(root.join("d/file.md"), "x\n").unwrap();
+  let config = SearchConfig {
+    roots: vec![SearchRoot::new(&root)],
+  };
+  let home = Home::open(&base.join("home")).unwrap();
+  {
+    let mut writer = KuntuIndex::open_shared(home.clone(), false, "strict").unwrap();
+    writer.register_root(&config.roots[0]).unwrap();
+    assert!(writer.acquire_writer().unwrap());
+    writer.rebuild(&config).unwrap();
+    // Simulate a store written before minor 2: no identity column, minor 1 in meta.
+    writer
+      .conn
+      .raw
+      .execute_batch("ALTER TABLE entries DROP COLUMN dir_ident;")
+      .unwrap();
+    writer
+      .conn
+      .raw
+      .execute(
+        "UPDATE meta SET value=1 WHERE key IN ('schema_minor','min_writer_minor')",
+        [],
+      )
+      .unwrap();
+  }
+
+  // Migration runs when a writer takes the lease, as minor 1 does.
+  let mut reopened = KuntuIndex::open_shared(home, false, "strict").unwrap();
+  assert!(reopened.acquire_writer().unwrap());
+  let minor: i64 = reopened
+    .conn
+    .raw
+    .query_row("SELECT value FROM meta WHERE key='schema_minor'", [], |r| {
+      r.get(0)
+    })
+    .unwrap();
+  let column_readable = reopened
+    .conn
+    .raw
+    .query_row("SELECT dir_ident FROM entries LIMIT 1", [], |r| {
+      r.get::<_, Option<i64>>(0)
+    })
+    .is_ok();
+  drop(reopened);
+  fs::remove_dir_all(&base).unwrap();
+
+  assert_eq!(minor, 2);
+  assert!(column_readable);
+}
+
+#[test]
+fn only_directories_carry_an_identity_after_a_full_build() {
+  let (root, index, config) = fixture("identity", |root| {
+    fs::create_dir_all(root.join("dir")).unwrap();
+    fs::write(root.join("dir/file.md"), "x\n").unwrap();
+  });
+  let rows: Vec<(String, i64, Option<i64>)> = index
+    .conn
+    .raw
+    .prepare("SELECT path,kind,dir_ident FROM entries WHERE root_id=?1")
+    .unwrap()
+    .query_map(params![root_id_of(&index, &config)], |r| {
+      Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })
+    .unwrap()
+    .collect::<rusqlite::Result<_>>()
+    .unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  for (path, kind, ident) in rows {
+    if kind == 2 {
+      assert!(ident.is_some(), "directory {path} has no identity");
+    } else {
+      assert!(ident.is_none(), "non-directory {path} stores an identity");
+    }
+  }
+}
+
+#[test]
+fn an_unchanged_directory_rescan_writes_nothing() {
+  let (root, mut index, config) = fixture("noop-scope", |root| {
+    fs::create_dir_all(root.join("a/b")).unwrap();
+    fs::write(root.join("a/b/c.md"), "c\n").unwrap();
+  });
+  index
+    .enqueue_dirty(
+      &config.roots[0],
+      &[DirtyScope::Subtree(root.join("a"))],
+      None,
+    )
+    .unwrap();
+  let step = index.reconcile_pending(10).unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  // The subtree scope re-checks itself and its one child directory.
+  assert_eq!(step.processed, 2);
+  assert_eq!(step.writes, 0);
+  assert_eq!(step.remaining, 0);
+}
