@@ -889,3 +889,56 @@ fn freshness_is_caught_up_when_nothing_is_queued() {
   assert!(!queued.caught_up);
   assert!(drained.caught_up);
 }
+
+#[test]
+fn pre_minor_two_private_store_gains_the_identity_column_on_open() {
+  let dir = temp_dir("private-migrate");
+  fs::create_dir_all(&dir).unwrap();
+  let db = dir.join("index.db");
+  let root = dir.join("root");
+  fs::create_dir_all(root.join("a")).unwrap();
+  fs::write(root.join("a/f.md"), "x\n").unwrap();
+  let config = SearchConfig {
+    roots: vec![SearchRoot::new(&root)],
+  };
+  let root = config.roots[0].path.clone();
+  {
+    let mut index = KuntuIndex::open(&db).unwrap();
+    index.rebuild(&config).unwrap();
+    // The shape of a pre-v0.6.1 private store: no identity column, minor 1 in meta.
+    index
+      .conn
+      .raw
+      .execute_batch("ALTER TABLE entries DROP COLUMN dir_ident;")
+      .unwrap();
+    index
+      .conn
+      .raw
+      .execute(
+        "UPDATE meta SET value=1 WHERE key IN ('schema_minor','min_writer_minor')",
+        [],
+      )
+      .unwrap();
+  }
+
+  let mut reopened = KuntuIndex::open(&db).unwrap();
+  // The writer lease (and with it the minor migration) is taken on the first write.
+  fs::write(root.join("a/new.md"), "n\n").unwrap();
+  reopened
+    .enqueue_dirty(&config.roots[0], &[dir_scope(root.join("a"))], None)
+    .unwrap();
+  drain(&mut reopened);
+  let column_readable = reopened
+    .conn
+    .raw
+    .query_row("SELECT dir_ident FROM entries LIMIT 1", [], |r| {
+      r.get::<_, Option<i64>>(0)
+    })
+    .is_ok();
+  let matches = reopened.snapshot().unwrap() == fresh_snapshot(&config);
+  drop(reopened);
+  fs::remove_dir_all(&dir).unwrap();
+
+  assert!(column_readable);
+  assert!(matches);
+}

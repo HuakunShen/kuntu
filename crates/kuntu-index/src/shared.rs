@@ -336,7 +336,9 @@ impl KuntuIndex {
       }
     }
     let raw = rusqlite::Connection::open_with_flags(path, flags)?;
-    let mut index = Self::from_raw(raw, None, false, readonly, "private", 1)?;
+    // Build minor, so the writer lease (taken below for writable stores) runs the same
+    // minor migrations as shared stores, including dir_ident for pre-v0.6.1 files.
+    let mut index = Self::from_raw(raw, None, false, readonly, "private", BUILD_MINOR)?;
     // Private compatibility stores have their own permanent lease directory.
     if !readonly {
       let parent = path
@@ -1411,6 +1413,7 @@ fn nix_flags() -> i32 {
   }
 }
 /// Scopes reconciled per writer-loop tick, so queued requests are still drained promptly.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const LIVE_RECONCILE_BUDGET: usize = 64;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
