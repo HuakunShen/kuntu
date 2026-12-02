@@ -43,6 +43,18 @@ pub struct StoredCursor {
   pub identity: SourceIdentity,
   /// `None` means the source cannot resume from here.
   pub position: Option<String>,
+  /// Source epoch. A reset or an identity change starts a new one; a batch from an
+  /// older epoch may queue directories but cannot move the position (design 9.1).
+  pub generation: i64,
+}
+
+/// What the index has queued, and whether it has caught up (design 9.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Freshness {
+  /// Position the source has enqueued up to (not the same as caught up).
+  pub enqueued_position: Option<String>,
+  pub caught_up: bool,
+  pub reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +114,12 @@ pub struct LiveSyncStats {
   pub scopes_reconciled: usize,
   pub writes: usize,
   pub full_rebuilds: usize,
+  /// Directory entries read from disk during the run.
+  pub scanned: usize,
+  /// Scopes that could not be read and were queued as holes during the run.
+  pub holes: usize,
+  /// Holes re-queued for another attempt during the run.
+  pub holes_retried: usize,
   /// Why a root started from a rebuild instead of a resumed position.
   pub gaps: Vec<String>,
   /// Why a root's watch covers only part of its tree.
@@ -113,12 +131,18 @@ pub struct ReconcileStats {
   pub processed: usize,
   pub writes: usize,
   pub full_rebuilds: usize,
+  /// Directory entries read from disk (the per-pass scan size).
+  pub scanned: usize,
+  /// Scopes that could not be read and were queued again as holes.
+  pub holes: usize,
   pub remaining: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ScopeOutcome {
   writes: usize,
+  scanned: usize,
+  holes: usize,
   full_rebuild: bool,
 }
 
@@ -212,14 +236,45 @@ impl KuntuIndex {
     identity: &SourceIdentity,
     batch: ChangeBatch,
   ) -> Result<EnqueueStats> {
+    let generation = self.current_generation(root)?;
+    self.ingest_batch_in_generation(root, identity, generation, batch)
+  }
+
+  /// The source epoch a root is currently on (0 when never watched).
+  pub fn current_generation(&self, root: &SearchRoot) -> Result<i64> {
+    Ok(
+      self
+        .stored_cursor(root)?
+        .map_or(0, |stored| stored.generation),
+    )
+  }
+
+  /// Stores a batch from the source epoch `generation`. A batch from an older
+  /// epoch still queues its directories, but leaves the stored position alone.
+  pub fn ingest_batch_in_generation(
+    &mut self,
+    root: &SearchRoot,
+    identity: &SourceIdentity,
+    generation: i64,
+    batch: ChangeBatch,
+  ) -> Result<EnqueueStats> {
     let stored = self.stored_cursor(root)?;
+    let current = stored.as_ref().map_or(0, |stored| stored.generation);
     let identity_changed = stored
       .as_ref()
       .is_some_and(|stored| stored.identity != *identity);
-    let (scopes, position) = if batch.lossy.is_some() || identity_changed {
-      (vec![DirtyScope::WholeRoot], None)
+    let reset = batch.lossy.is_some() || identity_changed;
+    let stale = generation != current && !reset;
+    let (scopes, position, next_generation) = if reset {
+      (vec![DirtyScope::WholeRoot], None, current + 1)
+    } else if stale {
+      (
+        batch.scopes,
+        stored.as_ref().and_then(|stored| stored.position.clone()),
+        current,
+      )
     } else {
-      (batch.scopes, batch.cursor)
+      (batch.scopes, batch.cursor, current)
     };
     self.enqueue_dirty(
       root,
@@ -227,6 +282,7 @@ impl KuntuIndex {
       Some(&StoredCursor {
         identity: identity.clone(),
         position,
+        generation: next_generation,
       }),
     )
   }
@@ -250,12 +306,15 @@ impl KuntuIndex {
       source.resume(&root.path, stored.as_ref())?
     };
     if let Resume::Gap(_) = verdict {
+      // A gap starts a new source epoch, so batches from the old one cannot move the position.
+      let generation = stored.as_ref().map_or(0, |stored| stored.generation) + 1;
       self.enqueue_dirty(
         root,
         &[DirtyScope::WholeRoot],
         Some(&StoredCursor {
           identity,
           position: None,
+          generation,
         }),
       )?;
     }
@@ -264,13 +323,24 @@ impl KuntuIndex {
 
   /// Ingests every batch a source has ready. Returns how many batches were stored.
   pub fn pump_source(&mut self, root: &SearchRoot, source: &mut dyn ChangeSource) -> Result<usize> {
+    let generation = self.current_generation(root)?;
+    self.pump_source_at(root, source, generation)
+  }
+
+  /// Like `pump_source`, for a source running in the epoch `generation`.
+  pub fn pump_source_at(
+    &mut self,
+    root: &SearchRoot,
+    source: &mut dyn ChangeSource,
+    generation: i64,
+  ) -> Result<usize> {
     let mut batches = 0;
     loop {
       let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
       let Some(batch) = source.next_batch(deadline)? else {
         break;
       };
-      self.ingest_batch(root, &source.identity(), batch)?;
+      self.ingest_batch_in_generation(root, &source.identity(), generation, batch)?;
       batches += 1;
     }
     Ok(batches)
@@ -286,7 +356,8 @@ impl KuntuIndex {
         .conn
         .raw
         .query_row(
-          "SELECT root_id,path,reason,queued_at FROM dirty_paths ORDER BY queued_at LIMIT 1",
+          "SELECT root_id,path,reason,queued_at FROM dirty_paths
+           WHERE reason NOT LIKE 'H%' ORDER BY queued_at LIMIT 1",
           [],
           |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
@@ -297,6 +368,8 @@ impl KuntuIndex {
       let outcome = self.process_scope(root_id, &path, &reason, seq)?;
       stats.processed += 1;
       stats.writes += outcome.writes;
+      stats.scanned += outcome.scanned;
+      stats.holes += outcome.holes;
       if outcome.full_rebuild {
         stats.full_rebuilds += 1;
       }
@@ -383,6 +456,69 @@ impl KuntuIndex {
     })
   }
 
+  /// Re-queues every hole so its directory is read again (design 9.3). Returns how many.
+  pub fn retry_holes(&mut self) -> Result<usize> {
+    self.ensure_lease()?;
+    let holes: Vec<(i64, String, String)> = {
+      let mut statement = self.conn.raw.prepare(
+        "SELECT root_id,path,reason FROM dirty_paths WHERE reason LIKE 'H%' ORDER BY queued_at",
+      )?;
+      let rows = statement
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+      rows
+    };
+    for (root_id, path, reason) in &holes {
+      // The hole keeps its original kind as the second character: `H<kind>:<message>`.
+      let kind = reason.chars().nth(1).unwrap_or('D').to_string();
+      let seq = next_dirty_seq(&self.conn.raw)?;
+      self.conn.raw.execute(
+        "UPDATE dirty_paths SET reason=?3, queued_at=?4 WHERE root_id=?1 AND path=?2",
+        params![root_id, path, kind, seq],
+      )?;
+    }
+    Ok(holes.len())
+  }
+
+  /// Whether the index has caught up with the queue, and why not (design 9.2).
+  /// `caught_up` means nothing is queued and no directory is a coverage hole.
+  pub fn freshness(&self, root: &SearchRoot) -> Result<Freshness> {
+    let stored = self.stored_cursor(root)?;
+    let pending = self.pending(root)?;
+    let mut reasons = Vec::new();
+    let mut holes = 0usize;
+    if let Some(root_id) = self.find_root_id(root)? {
+      let count: i64 = self.conn.raw.query_row(
+        "SELECT count(*) FROM dirty_paths WHERE root_id=?1 AND reason LIKE 'H%'",
+        params![root_id],
+        |r| r.get(0),
+      )?;
+      holes = count as usize;
+      if holes > 0 {
+        let (path, reason): (String, String) = self.conn.raw.query_row(
+          "SELECT path,reason FROM dirty_paths WHERE root_id=?1 AND reason LIKE 'H%'
+           ORDER BY queued_at LIMIT 1",
+          params![root_id],
+          |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let message = reason.split_once(':').map_or("", |(_, message)| message);
+        reasons.push(format!("{holes} coverage hole(s), first {path}: {message}"));
+      }
+    }
+    if pending.whole_root {
+      reasons.push("full rebuild queued".to_string());
+    }
+    let queued = pending.scopes.saturating_sub(holes);
+    if queued > 0 {
+      reasons.push(format!("{queued} directory scope(s) queued"));
+    }
+    Ok(Freshness {
+      enqueued_position: stored.and_then(|stored| stored.position),
+      caught_up: reasons.is_empty(),
+      reasons,
+    })
+  }
+
   /// The position stored for a root, if any.
   pub fn stored_cursor(&self, root: &SearchRoot) -> Result<Option<StoredCursor>> {
     let Some(root_id) = self.find_root_id(root)? else {
@@ -414,6 +550,10 @@ impl KuntuIndex {
         .get("position")
         .and_then(|v| v.as_str())
         .map(str::to_string),
+      generation: value
+        .get("generation")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0),
     }))
   }
 
@@ -476,6 +616,8 @@ impl KuntuIndex {
       )?;
       return Ok(ScopeOutcome {
         writes: stats.entries,
+        scanned: stats.entries,
+        holes: 0,
         full_rebuild: true,
       });
     }
@@ -538,7 +680,7 @@ impl KuntuIndex {
         let gen = active_scan_gen(&tx.conn.raw, root_id)?;
         let recheck_all = reason == REASON_SUBTREE;
         outcome.writes += refresh_self_row(&tx.conn.raw, root_id, &scope, &policy, &query, gen)?;
-        outcome.writes += reconcile_children(
+        let children = reconcile_children(
           &tx.conn.raw,
           root_id,
           &scope,
@@ -547,6 +689,12 @@ impl KuntuIndex {
           gen,
           recheck_all,
         )?;
+        outcome.writes += children.writes;
+        outcome.scanned += children.scanned;
+        if let Some(message) = children.hole {
+          queue_hole(&tx.conn.raw, root_id, &scope, recheck_all, &message)?;
+          outcome.holes += 1;
+        }
       }
     }
     block_on(tx.commit())?;
@@ -555,6 +703,33 @@ impl KuntuIndex {
 }
 
 /// Queues one scope. Returns `true` when this insert collapsed the queue into one `WholeRoot`.
+/// Records a scope that could not be read. Its rows stay; the scope is retried later (design 9.3).
+fn queue_hole(
+  raw: &rusqlite::Connection,
+  root_id: i64,
+  scope: &Path,
+  recheck_all: bool,
+  message: &str,
+) -> Result<()> {
+  let kind = if recheck_all {
+    REASON_SUBTREE
+  } else {
+    REASON_DIRECTORY
+  };
+  let seq = next_dirty_seq(raw)?;
+  raw.execute(
+    "INSERT INTO dirty_paths(root_id,path,reason,queued_at) VALUES(?1,?2,?3,?4)
+     ON CONFLICT(root_id,path) DO UPDATE SET reason=excluded.reason, queued_at=excluded.queued_at",
+    params![
+      root_id,
+      scope.to_string_lossy(),
+      format!("H{kind}:{message}"),
+      seq
+    ],
+  )?;
+  Ok(())
+}
+
 fn queue_scope(raw: &rusqlite::Connection, root_id: i64, scope: &DirtyScope) -> Result<bool> {
   let (path, reason) = match scope {
     DirtyScope::WholeRoot => return collapse_to_root(raw, root_id),
@@ -709,6 +884,7 @@ fn store_cursor(raw: &rusqlite::Connection, root_id: i64, cursor: &StoredCursor)
   let state = serde_json::json!({
     "journal": cursor.identity.journal_id,
     "position": cursor.position,
+    "generation": cursor.generation,
   })
   .to_string();
   raw.execute(
@@ -829,6 +1005,13 @@ fn disk_child(path: &Path, policy: &PathPolicy, query: &SearchQuery) -> Option<D
     return None;
   }
   let metadata = std::fs::symlink_metadata(path).ok()?;
+  Some(disk_child_from(decision, &metadata))
+}
+
+fn disk_child_from(
+  decision: kuntu_core::PolicyDecision,
+  metadata: &std::fs::Metadata,
+) -> DiskChild {
   let kind = if metadata.is_dir() {
     EntryKind::Directory
   } else if metadata.is_file() {
@@ -841,8 +1024,8 @@ fn disk_child(path: &Path, policy: &PathPolicy, query: &SearchQuery) -> Option<D
     .ok()
     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
     .and_then(|d| i64::try_from(d.as_secs()).ok());
-  Some(DiskChild {
-    ident: walk::dir_identity(&metadata),
+  DiskChild {
+    ident: walk::dir_identity(metadata),
     entry: kuntu_crawler::CrawledEntry {
       path: decision.path.clone(),
       kind,
@@ -850,7 +1033,7 @@ fn disk_child(path: &Path, policy: &PathPolicy, query: &SearchQuery) -> Option<D
       mtime,
       decision,
     },
-  })
+  }
 }
 
 fn same_row(row: &KnownRow, child: &DiskChild) -> bool {
@@ -969,6 +1152,14 @@ fn refresh_self_row(
   Ok(1)
 }
 
+/// What re-listing one directory produced.
+struct ChildrenOutcome {
+  writes: usize,
+  scanned: usize,
+  /// Something could not be read. The rows were kept and the scope is queued again as a hole.
+  hole: Option<String>,
+}
+
 /// Re-lists one directory's children on disk and writes the differences.
 fn reconcile_children(
   raw: &rusqlite::Connection,
@@ -978,36 +1169,58 @@ fn reconcile_children(
   query: &SearchQuery,
   gen: i64,
   recheck_all: bool,
-) -> Result<usize> {
+) -> Result<ChildrenOutcome> {
   let dir_key = dir.to_string_lossy().into_owned();
   let stored = direct_children(raw, root_id, &dir_key)?;
   let mut writes = 0;
+  let mut scanned = 0;
   // A name we cannot store exactly cannot be trusted for deletes (design 8.5).
   let mut deletes_allowed = true;
+  let mut permanent_untrusted = false;
+  let mut hole: Option<String> = None;
   let mut disk: HashMap<String, DiskChild> = HashMap::new();
   let mut follow_ups: Vec<DirtyScope> = Vec::new();
   let read = match std::fs::read_dir(dir) {
     Ok(read) => read,
-    Err(_) => {
-      mark_root_untrusted(raw, root_id)?;
-      return Ok(0);
+    // Unreadable is not the same as empty (design 9.3): keep every row and retry later.
+    Err(error) => {
+      return Ok(ChildrenOutcome {
+        writes: 0,
+        scanned: 0,
+        hole: Some(format!("list {}: {error}", dir.display())),
+      })
     }
   };
   for child in read {
-    let Ok(child) = child else {
-      deletes_allowed = false;
-      continue;
+    scanned += 1;
+    let child = match child {
+      Ok(child) => child,
+      Err(error) => {
+        hole.get_or_insert(format!("read entry in {}: {error}", dir.display()));
+        deletes_allowed = false;
+        continue;
+      }
     };
     let path = child.path();
     if child.file_name().to_str().is_none() {
+      permanent_untrusted = true;
       deletes_allowed = false;
     }
-    let Some(found) = disk_child(&path, policy, query) else {
+    let decision = policy.evaluate(&path, Some(query));
+    if !decision.allowed {
       continue;
+    }
+    let metadata = match std::fs::symlink_metadata(&path) {
+      Ok(metadata) => metadata,
+      Err(error) => {
+        hole.get_or_insert(format!("stat {}: {error}", path.display()));
+        deletes_allowed = false;
+        continue;
+      }
     };
-    let decision_sensitive = found.entry.decision.sensitive;
+    let found = disk_child_from(decision, &metadata);
     let is_dir = found.entry.kind == EntryKind::Directory;
-    if decision_sensitive {
+    if found.entry.decision.sensitive {
       // Not stored, but its contents still are: re-check the subtree on every pass.
       if is_dir {
         follow_ups.push(DirtyScope::Subtree(path));
@@ -1071,14 +1284,18 @@ fn reconcile_children(
     }
   }
 
-  if !deletes_allowed {
+  if permanent_untrusted {
     mark_root_untrusted(raw, root_id)?;
   }
   // Queue follow-ups after this scope's own writes; they never cover this directory.
   for scope in &follow_ups {
     queue_scope(raw, root_id, scope)?;
   }
-  Ok(writes)
+  Ok(ChildrenOutcome {
+    writes,
+    scanned,
+    hole,
+  })
 }
 
 /// Decides whether `scope` can be read safely: each component from the root

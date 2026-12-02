@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+serde_json.workspace = true
 kuntu-store.workspace = true
 kuntu-core = { path = "../kuntu-core" }
 kuntu-daemon = { path = "../kuntu-daemon" }

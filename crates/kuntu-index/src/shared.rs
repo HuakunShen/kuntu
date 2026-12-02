@@ -1404,7 +1404,8 @@ fn nix_flags() -> i32 {
   {
     0x100
   }
-  #[cfg(target_os = "linux")]
+  // Android uses the Linux value for O_NOFOLLOW.
+  #[cfg(any(target_os = "linux", target_os = "android"))]
   {
     0x20000
   }

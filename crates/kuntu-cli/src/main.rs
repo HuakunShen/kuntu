@@ -21,8 +21,8 @@ use kuntu_store::{Home, StoreMode};
 use kuntu_watcher::{run_polling_watch, WatchOptions};
 use output::{
   format_bench_stats, format_daemon_stats, format_explain_text, format_live_sync_stats,
-  format_rebuild_stats, format_refresh_stats, format_repair_stats, format_results_json,
-  format_results_text, format_status, format_watch_stats,
+  format_rebuild_stats, format_refresh_json, format_refresh_stats, format_repair_stats,
+  format_results_json, format_results_text, format_status, format_status_json, format_watch_stats,
 };
 
 #[derive(Debug, Clone)]
@@ -126,7 +126,10 @@ fn run(raw_args: Vec<String>) -> Result<String, String> {
         started.elapsed().as_millis(),
       ))
     }
-    CommandSpec::Index(command) => run_index_command(&config, db_path, command, store_mode),
+    CommandSpec::Index(command) => run_index_command(&config, db_path, command, store_mode, false),
+    CommandSpec::IndexJson(command) => {
+      run_index_command(&config, db_path, command, store_mode, true)
+    }
     CommandSpec::Watch { duration_ms } => {
       run_watch_command(&config, db_path, duration_ms, store_mode)
     }
@@ -229,6 +232,7 @@ fn run_index_command(
   db_path: Option<&Path>,
   command: IndexCommand,
   store_mode: StoreMode,
+  json: bool,
 ) -> Result<String, String> {
   let path = db_path.ok_or_else(|| "--db is required for index commands".to_string())?;
   let mut index = open_cli_index(path, false, store_mode).map_err(|err| err.to_string())?;
@@ -244,7 +248,11 @@ fn run_index_command(
         IndexCommand::Status => unreachable!(),
       };
       let id = index.enqueue(kind, config).map_err(|e| e.to_string())?;
-      return Ok(format!("queued={id}"));
+      return Ok(if json {
+        serde_json::json!({"queued": id}).to_string()
+      } else {
+        format!("queued={id}")
+      });
     }
   }
   match command {
@@ -254,13 +262,30 @@ fn run_index_command(
     }
     IndexCommand::Refresh => {
       let stats = index.refresh_index(config).map_err(|err| err.to_string())?;
-      Ok(format_refresh_stats(&stats))
+      Ok(if json {
+        format_refresh_json(&stats)
+      } else {
+        format_refresh_stats(&stats)
+      })
     }
     IndexCommand::Repair => {
       let stats = index.repair_index(config).map_err(|err| err.to_string())?;
       Ok(format_repair_stats(&stats))
     }
     IndexCommand::Status => {
+      if json {
+        let rows = index
+          .status_with_phase((!config.roots.is_empty()).then_some(&config.roots))
+          .map_err(|err| err.to_string())?;
+        let mut detailed = Vec::with_capacity(rows.len());
+        for (root, phase) in rows {
+          let freshness = index
+            .freshness(&kuntu_core::SearchRoot::new(root.path.clone()))
+            .map_err(|err| err.to_string())?;
+          detailed.push((root, phase, freshness));
+        }
+        return Ok(format_status_json(&detailed));
+      }
       let (status, states): (Vec<_>, Vec<_>) = index
         .status_with_phase((!config.roots.is_empty()).then_some(&config.roots))
         .map_err(|err| err.to_string())?
@@ -361,6 +386,7 @@ mod tests {
         Some(&db),
         IndexCommand::Status,
         StoreMode::Shared,
+        false,
       )
       .unwrap()
     };

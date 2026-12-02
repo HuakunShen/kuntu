@@ -78,6 +78,46 @@ pub fn format_rebuild_stats(stats: &IndexRebuildStats) -> String {
   )
 }
 
+/// `index refresh --json`. The refresh is a full diff of each root, so `mode` says so.
+pub fn format_refresh_json(stats: &IndexRefreshStats) -> String {
+  serde_json::json!({
+    "mode": "full_diff",
+    "roots": stats.roots,
+    "inserted": stats.inserted,
+    "updated": stats.updated,
+    "deleted": stats.deleted,
+    "unchanged": stats.unchanged,
+    "skipped": stats.skipped,
+    "errors": stats.errors,
+  })
+  .to_string()
+}
+
+/// `index status --json`: per root, the stored state and whether the index has caught up with its queue.
+pub fn format_status_json(
+  rows: &[(kuntu_index::RootStatus, String, kuntu_index::Freshness)],
+) -> String {
+  let roots: Vec<serde_json::Value> = rows
+    .iter()
+    .map(|(root, phase, freshness)| {
+      serde_json::json!({
+        "path": root.path.to_string_lossy(),
+        "entries": root.entry_count,
+        "entries_complete": root.entry_count_complete,
+        "generation": root.generation,
+        "dirty": root.dirty,
+        "phase": phase,
+        "caught_up": freshness.caught_up,
+        "enqueued_position": freshness.enqueued_position,
+        "reasons": freshness.reasons,
+        "last_full_scan_at": root.last_full_scan_at,
+        "last_incremental_at": root.last_incremental_at,
+      })
+    })
+    .collect();
+  serde_json::json!({ "roots": roots }).to_string()
+}
+
 /// One line for `watch`: what the live source delivered and what reconcile wrote.
 pub fn format_live_sync_stats(stats: &kuntu_index::LiveSyncStats) -> String {
   let mut line = format!(

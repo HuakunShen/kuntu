@@ -1131,6 +1131,7 @@ dependencies = [
  "kuntu-provider-spotlight",
  "kuntu-store",
  "kuntu-watcher",
+ "serde_json",
 ]
 
 [[package]]

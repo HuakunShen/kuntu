@@ -22,8 +22,8 @@ mod watch;
 pub use watch::WatchSource;
 mod walk;
 pub use incremental::{
-  ChangeBatch, ChangeSource, DirtyScope, EnqueueStats, LiveSyncStats, PendingStats, ReconcileStats,
-  Resume, SourceCaps, SourceIdentity, StoredCursor, DIRTY_OVERFLOW_LIMIT,
+  ChangeBatch, ChangeSource, DirtyScope, EnqueueStats, Freshness, LiveSyncStats, PendingStats,
+  ReconcileStats, Resume, SourceCaps, SourceIdentity, StoredCursor, DIRTY_OVERFLOW_LIMIT,
 };
 pub use shared::{Access, StoreDiagnostics, WriterService};
 

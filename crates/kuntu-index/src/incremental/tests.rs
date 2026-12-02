@@ -419,6 +419,7 @@ fn batch_stores_the_cursor_with_its_scopes() {
     Some(StoredCursor {
       identity: identity("v1", Some("j1")),
       position: Some("42".to_string()),
+      generation: 0,
     })
   );
 }
@@ -771,4 +772,116 @@ fn non_writer_handoff_is_applied_by_the_writer() {
   assert_eq!(before.scopes, 0);
   assert_eq!(state, "done");
   assert_eq!(after.scopes, 1);
+}
+
+#[test]
+fn batch_from_an_older_generation_queues_but_keeps_the_position() {
+  let (root, mut index, config) = fixture("generation", |root| {
+    fs::create_dir_all(root.join("g")).unwrap();
+  });
+  let current = index.current_generation(&config.roots[0]).unwrap();
+  index
+    .ingest_batch_in_generation(
+      &config.roots[0],
+      &identity("v1", Some("j1")),
+      current,
+      ChangeBatch {
+        scopes: vec![],
+        cursor: Some("10".to_string()),
+        lossy: None,
+      },
+    )
+    .unwrap();
+  // A batch from an epoch that has since been replaced arrives late.
+  index
+    .ingest_batch_in_generation(
+      &config.roots[0],
+      &identity("v1", Some("j1")),
+      current - 1,
+      ChangeBatch {
+        scopes: vec![dir_scope(root.join("g"))],
+        cursor: Some("99".to_string()),
+        lossy: None,
+      },
+    )
+    .unwrap();
+  let stored = index.stored_cursor(&config.roots[0]).unwrap().unwrap();
+  let pending = index.pending(&config.roots[0]).unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert_eq!(stored.position, Some("10".to_string()));
+  assert_eq!(stored.generation, current);
+  assert_eq!(pending.scopes, 1);
+}
+
+#[test]
+fn gap_starts_a_new_generation() {
+  let (root, mut index, config) = fixture("gap-generation", |_| {});
+  let before = index.current_generation(&config.roots[0]).unwrap();
+  let mut source = Synthetic::new(vec![]);
+  index.resume_source(&config.roots[0], &mut source).unwrap();
+  let after = index.current_generation(&config.roots[0]).unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert_eq!(after, before + 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_directory_keeps_its_rows_and_is_repaired_when_readable_again() {
+  use std::os::unix::fs::PermissionsExt;
+  let (root, mut index, config) = fixture("hole", |root| {
+    fs::create_dir_all(root.join("locked")).unwrap();
+    fs::write(root.join("locked/kept.md"), "kept\n").unwrap();
+  });
+  fs::write(root.join("locked/added.md"), "added\n").unwrap();
+  fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+  index
+    .enqueue_dirty(&config.roots[0], &[dir_scope(root.join("locked"))], None)
+    .unwrap();
+  let step = index.reconcile_pending(10).unwrap();
+  let kept_while_unreadable = index
+    .snapshot()
+    .unwrap()
+    .keys()
+    .any(|path| path.ends_with("kept.md"));
+  let blocked = index.freshness(&config.roots[0]).unwrap();
+
+  fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+  let retried = index.retry_holes().unwrap();
+  drain(&mut index);
+  let repaired = index.freshness(&config.roots[0]).unwrap();
+  let matches = index.snapshot().unwrap() == fresh_snapshot(&config);
+  fs::remove_dir_all(&root).unwrap();
+
+  assert_eq!(step.holes, 1);
+  assert!(kept_while_unreadable, "unreadable directory lost its rows");
+  assert!(!blocked.caught_up);
+  assert!(blocked.reasons.iter().any(|r| r.contains("coverage hole")));
+  assert_eq!(retried, 1);
+  assert!(
+    repaired.caught_up,
+    "reasons after repair: {:?}",
+    repaired.reasons
+  );
+  assert!(matches);
+}
+
+#[test]
+fn freshness_is_caught_up_when_nothing_is_queued() {
+  let (root, mut index, config) = fixture("fresh", |root| {
+    fs::create_dir_all(root.join("a")).unwrap();
+  });
+  let idle = index.freshness(&config.roots[0]).unwrap();
+  index
+    .enqueue_dirty(&config.roots[0], &[dir_scope(root.join("a"))], None)
+    .unwrap();
+  let queued = index.freshness(&config.roots[0]).unwrap();
+  drain(&mut index);
+  let drained = index.freshness(&config.roots[0]).unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert!(idle.caught_up);
+  assert!(!queued.caught_up);
+  assert!(drained.caught_up);
 }

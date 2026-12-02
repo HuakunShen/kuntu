@@ -43,6 +43,8 @@ pub enum CommandSpec {
     source: Option<PathBuf>,
   },
   Index(IndexCommand),
+  /// `index refresh` or `index status` with `--json`.
+  IndexJson(IndexCommand),
   Watch {
     duration_ms: u64,
   },
@@ -146,6 +148,7 @@ fn parse_index(args: &[String]) -> Result<ParsedArgs, String> {
     return Err("index requires rebuild or status".to_string());
   };
   let mut parsed = parse_common(&args[1..])?;
+  let json = parsed.json;
   let (roots, command) = match subcommand.as_str() {
     "rebuild" => {
       parsed.require_db()?;
@@ -170,7 +173,11 @@ fn parse_index(args: &[String]) -> Result<ParsedArgs, String> {
     store_mode: parsed.store_mode(),
     db_path: parsed.db_path,
     provider: parsed.provider,
-    command: CommandSpec::Index(command),
+    command: if json {
+      CommandSpec::IndexJson(command)
+    } else {
+      CommandSpec::Index(command)
+    },
   })
 }
 

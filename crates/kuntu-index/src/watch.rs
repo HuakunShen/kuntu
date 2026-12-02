@@ -205,6 +205,7 @@ impl KuntuIndex {
     };
     // Start every watch before resuming, so a change made during the resume is not missed.
     let mut sources = Vec::with_capacity(roots.len());
+    let mut generations = Vec::with_capacity(roots.len());
     for root in &roots {
       let mut source = WatchSource::start(&root.path)?;
       match self.resume_source(root, &mut source)? {
@@ -218,17 +219,27 @@ impl KuntuIndex {
           .degraded
           .push(format!("{}: {reason}", root.path.display()));
       }
+      // The epoch this run's batches belong to. Older batches cannot move the position.
+      generations.push(self.current_generation(root)?);
       sources.push((root.clone(), source));
     }
     let deadline = std::time::Instant::now() + duration;
+    // Holes are retried about once a second, not on every pass.
+    let mut next_retry = std::time::Instant::now();
     loop {
-      for (root, source) in sources.iter_mut() {
-        stats.batches += self.pump_source(root, source)?;
+      for ((root, source), generation) in sources.iter_mut().zip(generations.iter()) {
+        stats.batches += self.pump_source_at(root, source, *generation)?;
+      }
+      if std::time::Instant::now() >= next_retry {
+        stats.holes_retried += self.retry_holes()?;
+        next_retry = std::time::Instant::now() + Duration::from_secs(1);
       }
       let step = self.reconcile_pending(usize::MAX)?;
       stats.scopes_reconciled += step.processed;
       stats.writes += step.writes;
       stats.full_rebuilds += step.full_rebuilds;
+      stats.scanned += step.scanned;
+      stats.holes += step.holes;
       if std::time::Instant::now() >= deadline {
         break;
       }
