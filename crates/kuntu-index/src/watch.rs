@@ -240,11 +240,49 @@ impl KuntuIndex {
       stats.full_rebuilds += step.full_rebuilds;
       stats.scanned += step.scanned;
       stats.holes += step.holes;
+      stats.wal_frames_peak = stats.wal_frames_peak.max(step.wal_frames);
       if std::time::Instant::now() >= deadline {
         break;
       }
     }
     Ok(stats)
+  }
+}
+
+/// Roots kept live by a writer. Owned by the writer's own loop, so the watchers
+/// share its lease. Dropping it stops the watchers.
+pub(crate) struct LiveRoots {
+  sources: Vec<(SearchRoot, WatchSource, i64)>,
+  next_retry: std::time::Instant,
+}
+
+impl LiveRoots {
+  /// Registers each enabled root for this writer, starts its watch, and resumes from the stored position.
+  pub(crate) fn start(index: &mut KuntuIndex, roots: &[SearchRoot]) -> Result<Self> {
+    let mut sources = Vec::new();
+    for root in roots.iter().filter(|root| root.enabled) {
+      index.register_root(root)?;
+      let mut source = WatchSource::start(&root.path)?;
+      index.resume_source(root, &mut source)?;
+      let generation = index.current_generation(root)?;
+      sources.push((root.clone(), source, generation));
+    }
+    Ok(Self {
+      sources,
+      next_retry: std::time::Instant::now(),
+    })
+  }
+
+  /// One step of the writer loop: take ready events, retry holes about once a second, and reconcile up to `budget` scopes.
+  pub(crate) fn tick(&mut self, index: &mut KuntuIndex, budget: usize) -> Result<ReconcileStats> {
+    for (root, source, generation) in self.sources.iter_mut() {
+      index.pump_source_at(root, source, *generation)?;
+    }
+    if std::time::Instant::now() >= self.next_retry {
+      index.retry_holes()?;
+      self.next_retry = std::time::Instant::now() + Duration::from_secs(1);
+    }
+    index.reconcile_pending(budget)
   }
 }
 

@@ -120,6 +120,8 @@ pub struct LiveSyncStats {
   pub holes: usize,
   /// Holes re-queued for another attempt during the run.
   pub holes_retried: usize,
+  /// Largest WAL frame count seen after a pass during the run.
+  pub wal_frames_peak: usize,
   /// Why a root started from a rebuild instead of a resumed position.
   pub gaps: Vec<String>,
   /// Why a root's watch covers only part of its tree.
@@ -135,6 +137,8 @@ pub struct ReconcileStats {
   pub scanned: usize,
   /// Scopes that could not be read and were queued again as holes.
   pub holes: usize,
+  /// WAL frames still in the log after a passive checkpoint: a proxy for write volume since the last checkpoint.
+  pub wal_frames: usize,
   pub remaining: usize,
 }
 
@@ -380,6 +384,15 @@ impl KuntuIndex {
       .query_row("SELECT count(*) FROM dirty_paths", [], |r| {
         r.get::<_, i64>(0)
       })? as usize;
+    // Telemetry only: a failed checkpoint must not fail the reconcile.
+    let (_busy, log_frames, _checkpointed): (i64, i64, i64) = self
+      .conn
+      .raw
+      .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+      })
+      .unwrap_or((0, 0, 0));
+    stats.wal_frames = usize::try_from(log_frames.max(0)).unwrap_or(0);
     Ok(stats)
   }
 
@@ -502,7 +515,15 @@ impl KuntuIndex {
           |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let message = reason.split_once(':').map_or("", |(_, message)| message);
-        reasons.push(format!("{holes} coverage hole(s), first {path}: {message}"));
+        // A revoked permission is reported as such, apart from a transient read failure.
+        let cause = if message.contains("Permission denied") {
+          "permission denied"
+        } else {
+          "read failed"
+        };
+        reasons.push(format!(
+          "{holes} coverage hole(s), first {path}: {cause}: {message}"
+        ));
       }
     }
     if pending.whole_root {

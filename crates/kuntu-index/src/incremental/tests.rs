@@ -858,6 +858,10 @@ fn unreadable_directory_keeps_its_rows_and_is_repaired_when_readable_again() {
   assert!(kept_while_unreadable, "unreadable directory lost its rows");
   assert!(!blocked.caught_up);
   assert!(blocked.reasons.iter().any(|r| r.contains("coverage hole")));
+  assert!(blocked
+    .reasons
+    .iter()
+    .any(|r| r.contains("permission denied")));
   assert_eq!(retried, 1);
   assert!(
     repaired.caught_up,

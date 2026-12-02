@@ -1410,10 +1410,46 @@ fn nix_flags() -> i32 {
     0x20000
   }
 }
+/// Scopes reconciled per writer-loop tick, so queued requests are still drained promptly.
+const LIVE_RECONCILE_BUDGET: usize = 64;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+type LiveHandle = crate::watch::LiveRoots;
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+type LiveHandle = ();
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn live_start(index: &mut KuntuIndex, roots: &[SearchRoot]) -> Result<Option<LiveHandle>> {
+  if roots.is_empty() {
+    return Ok(None);
+  }
+  crate::watch::LiveRoots::start(index, roots).map(Some)
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn live_start(_index: &mut KuntuIndex, roots: &[SearchRoot]) -> Result<Option<LiveHandle>> {
+  if roots.is_empty() {
+    return Ok(None);
+  }
+  Err(IndexError::Io(std::io::Error::new(
+    std::io::ErrorKind::Unsupported,
+    "live sync is not available on this platform",
+  )))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn live_tick(live: &mut LiveHandle, index: &mut KuntuIndex) -> Result<()> {
+  live.tick(index, LIVE_RECONCILE_BUDGET).map(|_| ())
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn live_tick(_live: &mut LiveHandle, _index: &mut KuntuIndex) -> Result<()> {
+  Ok(())
+}
+
 pub struct WriterService {
   stop: Arc<AtomicBool>,
   holder: Arc<AtomicBool>,
   started: Arc<AtomicBool>,
+  live_error: Arc<std::sync::Mutex<Option<String>>>,
   worker: Option<JoinHandle<()>>,
 }
 impl WriterService {
@@ -1423,7 +1459,22 @@ impl WriterService {
   pub fn is_holder(&self) -> bool {
     self.holder.load(Ordering::Acquire)
   }
+  /// Why live sync stopped or never started, if it did. Requests and recovery keep running either way.
+  pub fn live_error(&self) -> Option<String> {
+    self
+      .live_error
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+      .clone()
+  }
   pub fn start(home: Home) -> Self {
+    Self::start_live(home, Vec::new())
+  }
+  /// Starts the writer service and, while it holds the writer lease, keeps `roots` live.
+  /// The watchers and reconciliation run in the lease holder's own loop. No second lease is opened.
+  pub fn start_live(home: Home, roots: Vec<SearchRoot>) -> Self {
+    let live_error: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
+    let record = live_error.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let signal = stop.clone();
     let holder = Arc::new(AtomicBool::new(false));
@@ -1431,6 +1482,11 @@ impl WriterService {
     let started = Arc::new(AtomicBool::new(false));
     let attempted = started.clone();
     let worker = thread::spawn(move || {
+      let note = |error: IndexError| {
+        *record
+          .lock()
+          .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
+      };
       while !signal.load(Ordering::Acquire) {
         let mut revalidate = false;
         if let Ok(mut index) = KuntuIndex::open_shared(home.clone(), false, "service") {
@@ -1438,10 +1494,24 @@ impl WriterService {
           attempted.store(true, Ordering::Release);
           if index.acquire_writer().unwrap_or(false) {
             acquired.store(true, Ordering::Release);
+            let mut live: Option<LiveHandle> = match live_start(&mut index, &roots) {
+              Ok(live) => live,
+              Err(error) => {
+                note(error);
+                None
+              }
+            };
             while !signal.load(Ordering::Acquire) {
               let result = index
                 .drain_requests()
                 .and_then(|()| index.recover_pending_roots());
+              if let Some(handle) = live.as_mut() {
+                // A live failure drops the watchers; the lease and request draining continue.
+                if let Err(error) = live_tick(handle, &mut index) {
+                  note(error);
+                  live = None;
+                }
+              }
               if index.needs_revalidation().unwrap_or(true) {
                 revalidate = true;
                 break;
@@ -1486,6 +1556,7 @@ impl WriterService {
       stop,
       holder,
       started,
+      live_error,
       worker: Some(worker),
     }
   }

@@ -353,6 +353,7 @@ fn run_daemon_command(
     max_requests: None,
     allowed_roots: config.roots.clone(),
     allow_non_loopback,
+    live_sync: cfg!(any(target_os = "macos", target_os = "linux")),
   })
   .map_err(|err| err.to_string())?;
   Ok(format_daemon_stats(&stats))

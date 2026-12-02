@@ -26,6 +26,8 @@ pub struct DaemonConfig {
   pub max_requests: Option<usize>,
   pub allowed_roots: Vec<SearchRoot>,
   pub allow_non_loopback: bool,
+  /// Keep the allowed roots live while the writer lease is held (FSEvents/inotify).
+  pub live_sync: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,7 +117,13 @@ pub fn serve(config: DaemonConfig) -> Result<DaemonRunStats, BackendError> {
   } else {
     None
   };
-  let _service = home.clone().map(WriterService::start);
+  let _service = home.clone().map(|home| {
+    if config.live_sync {
+      WriterService::start_live(home, config.allowed_roots.clone())
+    } else {
+      WriterService::start(home)
+    }
+  });
   let init = if let Some(h) = &home {
     KuntuIndex::open_shared(h.clone(), false, "daemon")
   } else {
@@ -780,6 +788,7 @@ mod tests {
       max_requests: Some(0),
       allowed_roots: Vec::new(),
       allow_non_loopback: false,
+      live_sync: false,
     };
 
     let err = validate_bind_addr(&config).unwrap_err();
@@ -826,6 +835,55 @@ mod tests {
     );
     assert_eq!(response.status, 400);
   }
+  #[cfg(any(target_os = "macos", target_os = "linux"))]
+  #[test]
+  fn live_daemon_updates_the_index_while_its_writer_service_runs() {
+    let base = PathBuf::from(std::env::var_os("KUNTU_TEST_DIR").expect("scratch directory"))
+      .join(format!("daemon-live-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("files");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("keep.md"), "keep\n").unwrap();
+    std::fs::write(root.join("gone.md"), "gone\n").unwrap();
+    let home = Home::open(&base.join("store")).unwrap();
+    let config = DaemonConfig {
+      store_mode: StoreMode::Shared,
+      db_path: home.path.join("index.v3.db"),
+      addr: "127.0.0.1:0".to_string(),
+      duration: Some(Duration::from_secs(7)),
+      max_requests: None,
+      allowed_roots: vec![SearchRoot::new(&root)],
+      allow_non_loopback: false,
+      live_sync: true,
+    };
+    let live_root = config.allowed_roots[0].path.clone();
+    let mutator = thread::spawn(move || {
+      // Give the writer loop time to take the lease and finish its first rebuild.
+      thread::sleep(Duration::from_millis(2500));
+      std::fs::write(live_root.join("live-created.md"), "new\n").unwrap();
+      std::fs::write(live_root.join("keep.md"), "keep, now longer\n").unwrap();
+      std::fs::remove_file(live_root.join("gone.md")).unwrap();
+    });
+    serve(config).unwrap();
+    mutator.join().unwrap();
+
+    let reader = KuntuIndex::open_shared(home, true, "daemon").unwrap();
+    let scope = SearchConfig {
+      roots: vec![SearchRoot::new(&root)],
+    };
+    let created = reader
+      .search(&scope, &SearchQuery::new("live created"))
+      .unwrap();
+    let deleted = reader.search(&scope, &SearchQuery::new("gone")).unwrap();
+    let kept = reader.search(&scope, &SearchQuery::new("keep")).unwrap();
+    drop(reader);
+    std::fs::remove_dir_all(&base).unwrap();
+
+    assert_eq!(created.len(), 1, "created file not indexed");
+    assert!(deleted.is_empty(), "deleted file still indexed");
+    assert_eq!(kept.len(), 1);
+  }
+
   #[test]
   fn strict_daemon_admission_ignores_another_consumers_union() {
     let base = PathBuf::from(std::env::var_os("KUNTU_TEST_DIR").expect("scratch directory"));
@@ -894,6 +952,7 @@ mod connection_tests {
       max_requests: Some(5),
       allowed_roots: vec![root],
       allow_non_loopback: false,
+      live_sync: false,
     };
     let server = thread::spawn(move || serve(config).unwrap());
     let mut streams = Vec::new();
@@ -960,6 +1019,7 @@ mod connection_tests {
       max_requests: Some(requests),
       allowed_roots: vec![],
       allow_non_loopback: false,
+      live_sync: false,
     };
     let worker = thread::spawn(move || serve(config).unwrap());
     let mut samples = Vec::new();
@@ -1053,6 +1113,7 @@ mod deadline_tests {
       max_requests: if duration.is_some() { None } else { Some(1) },
       allowed_roots: vec![allowed.clone()],
       allow_non_loopback: false,
+      live_sync: false,
     };
     let start = Instant::now();
     let server = thread::spawn(move || serve(config).unwrap());
@@ -1183,6 +1244,7 @@ mod deadline_tests {
       max_requests: None,
       allowed_roots: vec![],
       allow_non_loopback: false,
+      live_sync: false,
     };
     let (done, result) = std::sync::mpsc::channel();
     let server = thread::spawn(move || {
