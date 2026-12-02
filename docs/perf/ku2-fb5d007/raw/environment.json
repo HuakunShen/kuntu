@@ -1,0 +1,26 @@
+{
+  "mac": {
+    "host": "MacBook Pro (Apple M4 Pro, 14 cores, 48 GiB)",
+    "os": "macOS 27.2.1 (Darwin 27.2.0)",
+    "filesystem": "APFS internal volume (/Users/hk/tmp, for the final 1M-10M runs and the 100k rerun); the earlier external-volume attempt was discarded",
+    "rustc": "1.100.0 (0ef1bc386 2026-11-09)",
+    "build": "cargo build --release -p kuntu-bench (scratch copy of fb5d007)",
+    "fixture_location": "/Users/hk/tmp/ku2-fb5d007-mac/fixtures (temp, deleted per scale)"
+  },
+  "ufo": {
+    "host": "ufo (Intel i7-13700K, 24 threads, 62 GiB)",
+    "os": "Ubuntu 24.04.5, Linux 7.0.0-43-generic",
+    "filesystem": "ext4 on /dev/nvme1n1p2 (104 GiB free at start)",
+    "rustc": "1.100.0 (0ef1bc386 2026-11-09)",
+    "build": "cargo-slot cargo build --release -p kuntu-bench in clean temp ~/kuntu-ku2-fb5d007",
+    "fixture_location": "/home/hk/kuntu-ku2-fb5d007/fixtures"
+  },
+  "rog16-windows": {
+    "host": "rog16-windows (Intel i7-11800H per WMI, 16 logical processors, 23.7 GiB RAM)",
+    "os": "Windows 11 Pro",
+    "filesystem": "NTFS on C: (380 GB free at start)",
+    "rustc": "1.99.0 (b940084d7 2026-09-28)",
+    "build": "cargo build --release -p kuntu-bench in clean temp C:\\Users\\shenh\\kuntu-ku2-fb5d007",
+    "fixture_location": "C:\\Users\\shenh\\kfsb-ku2-fb5d007 (temp, deleted per scale; live ~/.kuntu not present and not touched)"
+  }
+}

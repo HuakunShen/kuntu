@@ -1,0 +1,1941 @@
+{
+  "schema": "kuntu-ku2-report/1",
+  "generated_utc": "2026-12-02T23:46:18Z",
+  "commit": "fb5d0073586acd4e87d15f9a17c5ad852473da57",
+  "bench": {
+    "crate": "kuntu-bench (from lane/ku-bench 55ade5f, unchanged)",
+    "schema": "kuntu-bench/1",
+    "runs_per_query": 31,
+    "warmups": 0,
+    "names": "unique",
+    "limit": 20,
+    "seed": 1
+  },
+  "environment": {
+    "mac": {
+      "host": "MacBook Pro (Apple M4 Pro, 14 cores, 48 GiB)",
+      "os": "macOS 27.2.1 (Darwin 27.2.0)",
+      "filesystem": "APFS internal volume (/Users/hk/tmp, for the final 1M-10M runs and the 100k rerun); the earlier external-volume attempt was discarded",
+      "rustc": "1.100.0 (0ef1bc386 2026-11-09)",
+      "build": "cargo build --release -p kuntu-bench (scratch copy of fb5d007)",
+      "fixture_location": "/Users/hk/tmp/ku2-fb5d007-mac/fixtures (temp, deleted per scale)"
+    },
+    "ufo": {
+      "host": "ufo (Intel i7-13700K, 24 threads, 62 GiB)",
+      "os": "Ubuntu 24.04.5, Linux 7.0.0-43-generic",
+      "filesystem": "ext4 on /dev/nvme1n1p2 (104 GiB free at start)",
+      "rustc": "1.100.0 (0ef1bc386 2026-11-09)",
+      "build": "cargo-slot cargo build --release -p kuntu-bench in clean temp ~/kuntu-ku2-fb5d007",
+      "fixture_location": "/home/hk/kuntu-ku2-fb5d007/fixtures"
+    },
+    "rog16-windows": {
+      "host": "rog16-windows (Intel i7-11800H per WMI, 16 logical processors, 23.7 GiB RAM)",
+      "os": "Windows 11 Pro",
+      "filesystem": "NTFS on C: (380 GB free at start)",
+      "rustc": "1.99.0 (b940084d7 2026-09-28)",
+      "build": "cargo build --release -p kuntu-bench in clean temp C:\\Users\\shenh\\kuntu-ku2-fb5d007",
+      "fixture_location": "C:\\Users\\shenh\\kfsb-ku2-fb5d007 (temp, deleted per scale; live ~/.kuntu not present and not touched)"
+    }
+  },
+  "scales": [
+    {
+      "machine": "mac",
+      "files": 100000,
+      "status": "ok",
+      "commit": "fb5d0073586acd4e87d15f9a17c5ad852473da57",
+      "os": "macos-aarch64",
+      "build_profile": "release",
+      "runs": 31,
+      "warmups": 0,
+      "unique_names": 100000,
+      "build_ms": 4248.179583,
+      "db_bytes": 78245160,
+      "peak_rss_bytes": 140984320,
+      "wall_s": 17.288,
+      "preflight": {
+        "machine": "mac",
+        "files": 100000,
+        "free_ram_gib": 13.63,
+        "free_disk_gib": 237.53,
+        "needed_disk_gib": 5.57
+      },
+      "queries": [
+        {
+          "query_id": "miss",
+          "query_class": "miss",
+          "query": "zqzqzq",
+          "timed_runs": 31,
+          "p50_ms": 0.011292,
+          "p95_ms": 0.076375,
+          "max_ms": 6.289875,
+          "mean_ms": 0.21719083870967743,
+          "cold_run1_ms": 6.289875,
+          "engine_p50_ms": 0.0,
+          "returned_hits": 0,
+          "candidate_count": 0,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "exact",
+          "query_class": "exact",
+          "query": "ser-rue-rue-0050000",
+          "timed_runs": 31,
+          "p50_ms": 0.193584,
+          "p95_ms": 0.20258400000000001,
+          "max_ms": 0.28533299999999995,
+          "mean_ms": 0.19714654838709683,
+          "cold_run1_ms": 0.28533299999999995,
+          "engine_p50_ms": 0.186042,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "rare",
+          "query_class": "rare",
+          "query": "0050000",
+          "timed_runs": 31,
+          "p50_ms": 0.013625000000000002,
+          "p95_ms": 0.015000000000000001,
+          "max_ms": 0.027792,
+          "mean_ms": 0.014162645161290323,
+          "cold_run1_ms": 0.027792,
+          "engine_p50_ms": 0.007625,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "mid",
+          "query_class": "mid",
+          "query": "tan",
+          "timed_runs": 31,
+          "p50_ms": 8.399834,
+          "p95_ms": 8.7875,
+          "max_ms": 8.966375000000001,
+          "mean_ms": 8.397508129032259,
+          "cold_run1_ms": 8.966375000000001,
+          "engine_p50_ms": 8.085144,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "broad",
+          "query_class": "broad",
+          "query": "qin",
+          "timed_runs": 31,
+          "p50_ms": 8.456333,
+          "p95_ms": 8.640292,
+          "max_ms": 8.762541,
+          "mean_ms": 8.398270096774194,
+          "cold_run1_ms": 8.307875,
+          "engine_p50_ms": 8.144029,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "prefix1",
+          "query_class": "prefix1",
+          "query": "q",
+          "timed_runs": 31,
+          "p50_ms": 8.201708,
+          "p95_ms": 8.502875,
+          "max_ms": 8.531583000000001,
+          "mean_ms": 8.191338709677419,
+          "cold_run1_ms": 8.199083,
+          "engine_p50_ms": 7.912236,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "multi",
+          "query_class": "multi",
+          "query": "ser rue",
+          "timed_runs": 31,
+          "p50_ms": 36.346417,
+          "p95_ms": 39.015165999999994,
+          "max_ms": 39.247707999999996,
+          "mean_ms": 36.65473258064517,
+          "cold_run1_ms": 36.657500000000006,
+          "engine_p50_ms": 36.16877,
+          "returned_hits": 20,
+          "candidate_count": 2196,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        }
+      ]
+    },
+    {
+      "machine": "mac",
+      "files": 1000000,
+      "status": "ok",
+      "commit": "fb5d0073586acd4e87d15f9a17c5ad852473da57",
+      "os": "macos-aarch64",
+      "build_profile": "release",
+      "runs": 31,
+      "warmups": 0,
+      "unique_names": 1000000,
+      "build_ms": 66001.838,
+      "db_bytes": 739346176,
+      "peak_rss_bytes": 656506880,
+      "wall_s": 142.984,
+      "preflight": {
+        "machine": "mac",
+        "files": 1000000,
+        "free_ram_gib": 14.53,
+        "free_disk_gib": 237.39,
+        "needed_disk_gib": 10.72
+      },
+      "queries": [
+        {
+          "query_id": "miss",
+          "query_class": "miss",
+          "query": "zqzqzq",
+          "timed_runs": 31,
+          "p50_ms": 0.01475,
+          "p95_ms": 0.027583,
+          "max_ms": 0.362125,
+          "mean_ms": 0.026920677419354843,
+          "cold_run1_ms": 0.362125,
+          "engine_p50_ms": 0.0,
+          "returned_hits": 0,
+          "candidate_count": 0,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "exact",
+          "query_class": "exact",
+          "query": "dex-fal-bro-0500000",
+          "timed_runs": 31,
+          "p50_ms": 0.390541,
+          "p95_ms": 0.750583,
+          "max_ms": 1.170875,
+          "mean_ms": 0.44181058064516127,
+          "cold_run1_ms": 1.170875,
+          "engine_p50_ms": 0.378875,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "rare",
+          "query_class": "rare",
+          "query": "0500000",
+          "timed_runs": 31,
+          "p50_ms": 0.018791,
+          "p95_ms": 0.020541,
+          "max_ms": 0.026083000000000002,
+          "mean_ms": 0.01908454838709677,
+          "cold_run1_ms": 0.026083000000000002,
+          "engine_p50_ms": 0.010584,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "mid",
+          "query_class": "mid",
+          "query": "hen",
+          "timed_runs": 31,
+          "p50_ms": 17.214917,
+          "p95_ms": 20.154999999999998,
+          "max_ms": 21.894791,
+          "mean_ms": 17.541243290322583,
+          "cold_run1_ms": 21.894791,
+          "engine_p50_ms": 16.793875,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "broad",
+          "query_class": "broad",
+          "query": "qin",
+          "timed_runs": 31,
+          "p50_ms": 14.934041,
+          "p95_ms": 16.1285,
+          "max_ms": 17.147667,
+          "mean_ms": 15.309454387096773,
+          "cold_run1_ms": 17.147667,
+          "engine_p50_ms": 14.538116,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "prefix1",
+          "query_class": "prefix1",
+          "query": "q",
+          "timed_runs": 31,
+          "p50_ms": 15.112167,
+          "p95_ms": 36.068999999999996,
+          "max_ms": 37.280125,
+          "mean_ms": 17.64565058064516,
+          "cold_run1_ms": 14.864834,
+          "engine_p50_ms": 14.721112,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "multi",
+          "query_class": "multi",
+          "query": "dex fal",
+          "timed_runs": 31,
+          "p50_ms": 25.142,
+          "p95_ms": 65.09375,
+          "max_ms": 103.317833,
+          "mean_ms": 31.087590032258063,
+          "cold_run1_ms": 34.806791,
+          "engine_p50_ms": 24.70879,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        }
+      ]
+    },
+    {
+      "machine": "mac",
+      "files": 5000000,
+      "status": "ok",
+      "commit": "fb5d0073586acd4e87d15f9a17c5ad852473da57",
+      "os": "macos-aarch64",
+      "build_profile": "release",
+      "runs": 31,
+      "warmups": 0,
+      "unique_names": 5000000,
+      "build_ms": 398154.302625,
+      "db_bytes": 3684984864,
+      "peak_rss_bytes": 2937913344,
+      "wall_s": 650.036,
+      "preflight": {
+        "machine": "mac",
+        "files": 5000000,
+        "free_ram_gib": 12.59,
+        "free_disk_gib": 236.64,
+        "needed_disk_gib": 33.61
+      },
+      "queries": [
+        {
+          "query_id": "miss",
+          "query_class": "miss",
+          "query": "zqzqzq",
+          "timed_runs": 31,
+          "p50_ms": 0.011167,
+          "p95_ms": 0.087333,
+          "max_ms": 4.671583,
+          "mean_ms": 0.1646155806451613,
+          "cold_run1_ms": 4.671583,
+          "engine_p50_ms": 0.0,
+          "returned_hits": 0,
+          "candidate_count": 0,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "exact",
+          "query_class": "exact",
+          "query": "pa-fal-vil-2500000",
+          "timed_runs": 31,
+          "p50_ms": 0.289208,
+          "p95_ms": 0.985708,
+          "max_ms": 1.59125,
+          "mean_ms": 0.3626398064516129,
+          "cold_run1_ms": 1.59125,
+          "engine_p50_ms": 0.279293,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "rare",
+          "query_class": "rare",
+          "query": "2500000",
+          "timed_runs": 31,
+          "p50_ms": 0.015084,
+          "p95_ms": 0.039833,
+          "max_ms": 0.055334,
+          "mean_ms": 0.01813838709677419,
+          "cold_run1_ms": 0.0265,
+          "engine_p50_ms": 0.008416,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "mid",
+          "query_class": "mid",
+          "query": "ser",
+          "timed_runs": 31,
+          "p50_ms": 13.49675,
+          "p95_ms": 13.923542000000001,
+          "max_ms": 19.102,
+          "mean_ms": 13.682464999999995,
+          "cold_run1_ms": 19.102,
+          "engine_p50_ms": 13.191681,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "broad",
+          "query_class": "broad",
+          "query": "rue",
+          "timed_runs": 31,
+          "p50_ms": 13.571458,
+          "p95_ms": 13.969208,
+          "max_ms": 16.799792,
+          "mean_ms": 13.69295435483871,
+          "cold_run1_ms": 16.799792,
+          "engine_p50_ms": 13.24824,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "prefix1",
+          "query_class": "prefix1",
+          "query": "r",
+          "timed_runs": 31,
+          "p50_ms": 13.258666,
+          "p95_ms": 13.917834000000001,
+          "max_ms": 15.552750000000001,
+          "mean_ms": 13.350995967741932,
+          "cold_run1_ms": 15.552750000000001,
+          "engine_p50_ms": 12.943547,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "multi",
+          "query_class": "multi",
+          "query": "pa fal",
+          "timed_runs": 31,
+          "p50_ms": 20.76075,
+          "p95_ms": 27.118125,
+          "max_ms": 27.770792,
+          "mean_ms": 21.536232645161288,
+          "cold_run1_ms": 27.770792,
+          "engine_p50_ms": 20.4418,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        }
+      ]
+    },
+    {
+      "machine": "mac",
+      "files": 10000000,
+      "status": "ok",
+      "commit": "fb5d0073586acd4e87d15f9a17c5ad852473da57",
+      "os": "macos-aarch64",
+      "build_profile": "release",
+      "runs": 31,
+      "warmups": 0,
+      "unique_names": 10000000,
+      "build_ms": 755272.6713749999,
+      "db_bytes": 7449492280,
+      "peak_rss_bytes": 5470863360,
+      "wall_s": 2095.124,
+      "preflight": {
+        "machine": "mac",
+        "files": 10000000,
+        "free_ram_gib": 22.96,
+        "free_disk_gib": 223.94,
+        "needed_disk_gib": 62.22
+      },
+      "queries": [
+        {
+          "query_id": "miss",
+          "query_class": "miss",
+          "query": "zqzqzq",
+          "timed_runs": 31,
+          "p50_ms": 0.010292,
+          "p95_ms": 0.048042,
+          "max_ms": 17.215541,
+          "mean_ms": 0.5670375806451614,
+          "cold_run1_ms": 17.215541,
+          "engine_p50_ms": 0.0,
+          "returned_hits": 0,
+          "candidate_count": 0,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "exact",
+          "query_class": "exact",
+          "query": "nim-rue-zo-5000000",
+          "timed_runs": 31,
+          "p50_ms": 0.290792,
+          "p95_ms": 0.379666,
+          "max_ms": 9.357375,
+          "mean_ms": 0.5954583548387097,
+          "cold_run1_ms": 9.357375,
+          "engine_p50_ms": 0.282708,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "rare",
+          "query_class": "rare",
+          "query": "5000000",
+          "timed_runs": 31,
+          "p50_ms": 0.014,
+          "p95_ms": 0.029875000000000002,
+          "max_ms": 0.073084,
+          "mean_ms": 0.017603483870967745,
+          "cold_run1_ms": 0.029875000000000002,
+          "engine_p50_ms": 0.008,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "mid",
+          "query_class": "mid",
+          "query": "nim",
+          "timed_runs": 31,
+          "p50_ms": 12.013792,
+          "p95_ms": 12.839334000000001,
+          "max_ms": 57.137208,
+          "mean_ms": 13.489164064516128,
+          "cold_run1_ms": 57.137208,
+          "engine_p50_ms": 11.698433,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "broad",
+          "query_class": "broad",
+          "query": "gor",
+          "timed_runs": 31,
+          "p50_ms": 11.999042,
+          "p95_ms": 12.421542,
+          "max_ms": 22.853166,
+          "mean_ms": 12.35866135483871,
+          "cold_run1_ms": 22.853166,
+          "engine_p50_ms": 11.70305,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "prefix1",
+          "query_class": "prefix1",
+          "query": "g",
+          "timed_runs": 31,
+          "p50_ms": 11.877375,
+          "p95_ms": 12.252291999999999,
+          "max_ms": 15.644625,
+          "mean_ms": 12.01916135483871,
+          "cold_run1_ms": 15.644625,
+          "engine_p50_ms": 11.569919,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "multi",
+          "query_class": "multi",
+          "query": "nim rue",
+          "timed_runs": 31,
+          "p50_ms": 20.382541,
+          "p95_ms": 25.523375,
+          "max_ms": 184.81033299999999,
+          "mean_ms": 25.977297000000004,
+          "cold_run1_ms": 184.81033299999999,
+          "engine_p50_ms": 20.069709,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        }
+      ]
+    },
+    {
+      "machine": "ufo",
+      "files": 100000,
+      "status": "ok",
+      "commit": "fb5d0073586acd4e87d15f9a17c5ad852473da57",
+      "os": "linux-x86_64",
+      "build_profile": "release",
+      "runs": 31,
+      "warmups": 0,
+      "unique_names": 100000,
+      "build_ms": 4107.654087,
+      "db_bytes": 75327768,
+      "peak_rss_bytes": 144801792,
+      "wall_s": 6.419,
+      "preflight": {
+        "machine": "ufo",
+        "files": 100000,
+        "free_ram_gib": 55.44,
+        "free_disk_gib": 102.17,
+        "needed_disk_gib": 5.57
+      },
+      "queries": [
+        {
+          "query_id": "miss",
+          "query_class": "miss",
+          "query": "zqzqzq",
+          "timed_runs": 31,
+          "p50_ms": 0.009935000000000001,
+          "p95_ms": 0.013621999999999999,
+          "max_ms": 0.126611,
+          "mean_ms": 0.013934129032258066,
+          "cold_run1_ms": 0.126611,
+          "engine_p50_ms": 0.0,
+          "returned_hits": 0,
+          "candidate_count": 0,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "exact",
+          "query_class": "exact",
+          "query": "ser-rue-rue-0050000",
+          "timed_runs": 31,
+          "p50_ms": 0.173133,
+          "p95_ms": 0.18252700000000002,
+          "max_ms": 0.21811,
+          "mean_ms": 0.17528290322580647,
+          "cold_run1_ms": 0.21811,
+          "engine_p50_ms": 0.166595,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "rare",
+          "query_class": "rare",
+          "query": "0050000",
+          "timed_runs": 31,
+          "p50_ms": 0.013591,
+          "p95_ms": 0.01502,
+          "max_ms": 0.015469,
+          "mean_ms": 0.013764419354838707,
+          "cold_run1_ms": 0.014929999999999999,
+          "engine_p50_ms": 0.007526,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "mid",
+          "query_class": "mid",
+          "query": "tan",
+          "timed_runs": 31,
+          "p50_ms": 7.7289769999999995,
+          "p95_ms": 8.022479,
+          "max_ms": 8.253786000000002,
+          "mean_ms": 7.775562483870968,
+          "cold_run1_ms": 8.253786000000002,
+          "engine_p50_ms": 7.517229,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "broad",
+          "query_class": "broad",
+          "query": "qin",
+          "timed_runs": 31,
+          "p50_ms": 7.761604,
+          "p95_ms": 8.219205,
+          "max_ms": 8.909072,
+          "mean_ms": 7.833537161290321,
+          "cold_run1_ms": 7.909294000000001,
+          "engine_p50_ms": 7.543661,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "prefix1",
+          "query_class": "prefix1",
+          "query": "q",
+          "timed_runs": 31,
+          "p50_ms": 7.653031,
+          "p95_ms": 7.723196,
+          "max_ms": 7.728981999999999,
+          "mean_ms": 7.663927774193547,
+          "cold_run1_ms": 7.691025,
+          "engine_p50_ms": 7.440224,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "multi",
+          "query_class": "multi",
+          "query": "ser rue",
+          "timed_runs": 31,
+          "p50_ms": 30.202039,
+          "p95_ms": 30.668727,
+          "max_ms": 30.876134999999998,
+          "mean_ms": 30.253824483870964,
+          "cold_run1_ms": 30.104528,
+          "engine_p50_ms": 30.059826,
+          "returned_hits": 20,
+          "candidate_count": 2196,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        }
+      ]
+    },
+    {
+      "machine": "ufo",
+      "files": 1000000,
+      "status": "ok",
+      "commit": "fb5d0073586acd4e87d15f9a17c5ad852473da57",
+      "os": "linux-x86_64",
+      "build_profile": "release",
+      "runs": 31,
+      "warmups": 0,
+      "unique_names": 1000000,
+      "build_ms": 41840.540399,
+      "db_bytes": 717206424,
+      "peak_rss_bytes": 743616512,
+      "wall_s": 49.317,
+      "preflight": {
+        "machine": "ufo",
+        "files": 1000000,
+        "free_ram_gib": 55.42,
+        "free_disk_gib": 102.17,
+        "needed_disk_gib": 10.72
+      },
+      "queries": [
+        {
+          "query_id": "miss",
+          "query_class": "miss",
+          "query": "zqzqzq",
+          "timed_runs": 31,
+          "p50_ms": 0.010234,
+          "p95_ms": 0.015920999999999998,
+          "max_ms": 0.136226,
+          "mean_ms": 0.014539,
+          "cold_run1_ms": 0.136226,
+          "engine_p50_ms": 0.0,
+          "returned_hits": 0,
+          "candidate_count": 0,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "exact",
+          "query_class": "exact",
+          "query": "dex-fal-bro-0500000",
+          "timed_runs": 31,
+          "p50_ms": 0.253569,
+          "p95_ms": 0.258126,
+          "max_ms": 0.313216,
+          "mean_ms": 0.2555617419354839,
+          "cold_run1_ms": 0.313216,
+          "engine_p50_ms": 0.246705,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "rare",
+          "query_class": "rare",
+          "query": "0500000",
+          "timed_runs": 31,
+          "p50_ms": 0.013787,
+          "p95_ms": 0.015049,
+          "max_ms": 0.015835,
+          "mean_ms": 0.013964032258064517,
+          "cold_run1_ms": 0.015835,
+          "engine_p50_ms": 0.007582,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "mid",
+          "query_class": "mid",
+          "query": "hen",
+          "timed_runs": 31,
+          "p50_ms": 10.679391,
+          "p95_ms": 10.888445,
+          "max_ms": 11.102274000000001,
+          "mean_ms": 10.652842838709677,
+          "cold_run1_ms": 11.102274000000001,
+          "engine_p50_ms": 10.457629,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "broad",
+          "query_class": "broad",
+          "query": "qin",
+          "timed_runs": 31,
+          "p50_ms": 10.506618000000001,
+          "p95_ms": 10.616399,
+          "max_ms": 10.783688,
+          "mean_ms": 10.517308709677417,
+          "cold_run1_ms": 10.783688,
+          "engine_p50_ms": 10.28846,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "prefix1",
+          "query_class": "prefix1",
+          "query": "q",
+          "timed_runs": 31,
+          "p50_ms": 10.482434000000001,
+          "p95_ms": 10.593527,
+          "max_ms": 10.631939,
+          "mean_ms": 10.490290064516127,
+          "cold_run1_ms": 10.369839,
+          "engine_p50_ms": 10.262111,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "multi",
+          "query_class": "multi",
+          "query": "dex fal",
+          "timed_runs": 31,
+          "p50_ms": 16.716658,
+          "p95_ms": 17.009458000000002,
+          "max_ms": 17.040792999999997,
+          "mean_ms": 16.755319290322586,
+          "cold_run1_ms": 17.040792999999997,
+          "engine_p50_ms": 16.487817,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        }
+      ]
+    },
+    {
+      "machine": "ufo",
+      "files": 5000000,
+      "status": "ok",
+      "commit": "fb5d0073586acd4e87d15f9a17c5ad852473da57",
+      "os": "linux-x86_64",
+      "build_profile": "release",
+      "runs": 31,
+      "warmups": 0,
+      "unique_names": 5000000,
+      "build_ms": 226224.87394800002,
+      "db_bytes": 3578893184,
+      "peak_rss_bytes": 3397873664,
+      "wall_s": 258.014,
+      "preflight": {
+        "machine": "ufo",
+        "files": 5000000,
+        "free_ram_gib": 55.28,
+        "free_disk_gib": 102.17,
+        "needed_disk_gib": 33.61
+      },
+      "queries": [
+        {
+          "query_id": "miss",
+          "query_class": "miss",
+          "query": "zqzqzq",
+          "timed_runs": 31,
+          "p50_ms": 0.011973999999999999,
+          "p95_ms": 0.017397,
+          "max_ms": 0.130314,
+          "mean_ms": 0.01638093548387097,
+          "cold_run1_ms": 0.130314,
+          "engine_p50_ms": 0.0,
+          "returned_hits": 0,
+          "candidate_count": 0,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "exact",
+          "query_class": "exact",
+          "query": "pa-fal-vil-2500000",
+          "timed_runs": 31,
+          "p50_ms": 0.258189,
+          "p95_ms": 0.273088,
+          "max_ms": 0.3189,
+          "mean_ms": 0.26124658064516126,
+          "cold_run1_ms": 0.3189,
+          "engine_p50_ms": 0.250332,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "rare",
+          "query_class": "rare",
+          "query": "2500000",
+          "timed_runs": 31,
+          "p50_ms": 0.015478,
+          "p95_ms": 0.015988,
+          "max_ms": 0.017064000000000003,
+          "mean_ms": 0.015572838709677421,
+          "cold_run1_ms": 0.017064000000000003,
+          "engine_p50_ms": 0.0083,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "mid",
+          "query_class": "mid",
+          "query": "ser",
+          "timed_runs": 31,
+          "p50_ms": 10.900171,
+          "p95_ms": 11.103569,
+          "max_ms": 11.404150999999999,
+          "mean_ms": 10.917727612903224,
+          "cold_run1_ms": 11.404150999999999,
+          "engine_p50_ms": 10.682703,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "broad",
+          "query_class": "broad",
+          "query": "rue",
+          "timed_runs": 31,
+          "p50_ms": 10.831653,
+          "p95_ms": 11.003855,
+          "max_ms": 11.004221,
+          "mean_ms": 10.843791064516127,
+          "cold_run1_ms": 11.003855,
+          "engine_p50_ms": 10.615697,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "prefix1",
+          "query_class": "prefix1",
+          "query": "r",
+          "timed_runs": 31,
+          "p50_ms": 10.685741,
+          "p95_ms": 10.874972,
+          "max_ms": 10.898372,
+          "mean_ms": 10.696463483870966,
+          "cold_run1_ms": 10.815258,
+          "engine_p50_ms": 10.475393,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "multi",
+          "query_class": "multi",
+          "query": "pa fal",
+          "timed_runs": 31,
+          "p50_ms": 17.450441,
+          "p95_ms": 17.698655000000002,
+          "max_ms": 17.88783,
+          "mean_ms": 17.460184612903223,
+          "cold_run1_ms": 17.542048,
+          "engine_p50_ms": 17.21507,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        }
+      ]
+    },
+    {
+      "machine": "ufo",
+      "files": 10000000,
+      "status": "ok",
+      "commit": "fb5d0073586acd4e87d15f9a17c5ad852473da57",
+      "os": "linux-x86_64",
+      "build_profile": "release",
+      "runs": 31,
+      "warmups": 0,
+      "unique_names": 10000000,
+      "build_ms": 466541.921577,
+      "db_bytes": 7247291384,
+      "peak_rss_bytes": 6715797504,
+      "wall_s": 529.672,
+      "preflight": {
+        "machine": "ufo",
+        "files": 10000000,
+        "free_ram_gib": 55.38,
+        "free_disk_gib": 102.16,
+        "needed_disk_gib": 62.22
+      },
+      "queries": [
+        {
+          "query_id": "miss",
+          "query_class": "miss",
+          "query": "zqzqzq",
+          "timed_runs": 31,
+          "p50_ms": 0.010933,
+          "p95_ms": 0.017204,
+          "max_ms": 0.138077,
+          "mean_ms": 0.015525999999999998,
+          "cold_run1_ms": 0.138077,
+          "engine_p50_ms": 0.0,
+          "returned_hits": 0,
+          "candidate_count": 0,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "exact",
+          "query_class": "exact",
+          "query": "nim-rue-zo-5000000",
+          "timed_runs": 31,
+          "p50_ms": 0.255767,
+          "p95_ms": 0.270156,
+          "max_ms": 0.351319,
+          "mean_ms": 0.259639,
+          "cold_run1_ms": 0.351319,
+          "engine_p50_ms": 0.248221,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "rare",
+          "query_class": "rare",
+          "query": "5000000",
+          "timed_runs": 31,
+          "p50_ms": 0.014610000000000001,
+          "p95_ms": 0.015466,
+          "max_ms": 0.016321,
+          "mean_ms": 0.01466112903225806,
+          "cold_run1_ms": 0.016321,
+          "engine_p50_ms": 0.007726,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "mid",
+          "query_class": "mid",
+          "query": "nim",
+          "timed_runs": 31,
+          "p50_ms": 11.821085,
+          "p95_ms": 12.003423,
+          "max_ms": 12.381186000000001,
+          "mean_ms": 11.85153477419355,
+          "cold_run1_ms": 12.381186000000001,
+          "engine_p50_ms": 11.597835,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "broad",
+          "query_class": "broad",
+          "query": "gor",
+          "timed_runs": 31,
+          "p50_ms": 11.850454,
+          "p95_ms": 12.0358,
+          "max_ms": 12.246309,
+          "mean_ms": 11.879956774193548,
+          "cold_run1_ms": 12.246309,
+          "engine_p50_ms": 11.623606,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "prefix1",
+          "query_class": "prefix1",
+          "query": "g",
+          "timed_runs": 31,
+          "p50_ms": 11.792692,
+          "p95_ms": 11.90366,
+          "max_ms": 12.583874999999999,
+          "mean_ms": 11.816627290322579,
+          "cold_run1_ms": 11.810021,
+          "engine_p50_ms": 11.560901,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "multi",
+          "query_class": "multi",
+          "query": "nim rue",
+          "timed_runs": 31,
+          "p50_ms": 17.793552000000002,
+          "p95_ms": 17.912469,
+          "max_ms": 18.156124,
+          "mean_ms": 17.809590483870963,
+          "cold_run1_ms": 17.851142,
+          "engine_p50_ms": 17.555515,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        }
+      ]
+    },
+    {
+      "machine": "rog16-windows",
+      "files": 100000,
+      "status": "ok",
+      "commit": "fb5d0073586acd4e87d15f9a17c5ad852473da57",
+      "os": "windows-x86_64",
+      "build_profile": "release",
+      "runs": 31,
+      "warmups": 0,
+      "unique_names": 100000,
+      "build_ms": 42624.0375,
+      "db_bytes": 70561952,
+      "peak_rss_bytes": null,
+      "wall_s": 77.68,
+      "preflight": {
+        "machine": "rog16-windows",
+        "files": 100000,
+        "free_ram_gib": 9.7,
+        "free_disk_gib": 351.17,
+        "needed_disk_gib": 5.57
+      },
+      "queries": [
+        {
+          "query_id": "miss",
+          "query_class": "miss",
+          "query": "zqzqzq",
+          "timed_runs": 31,
+          "p50_ms": 0.0269,
+          "p95_ms": 0.0617,
+          "max_ms": 0.2281,
+          "mean_ms": 0.038048387096774196,
+          "cold_run1_ms": 0.2281,
+          "engine_p50_ms": 0.0,
+          "returned_hits": 0,
+          "candidate_count": 0,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "exact",
+          "query_class": "exact",
+          "query": "ser-rue-rue-0050000",
+          "timed_runs": 31,
+          "p50_ms": 0.5017,
+          "p95_ms": 0.6978000000000001,
+          "max_ms": 0.7139,
+          "mean_ms": 0.5095709677419356,
+          "cold_run1_ms": 0.5378,
+          "engine_p50_ms": 0.4691,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "rare",
+          "query_class": "rare",
+          "query": "0050000",
+          "timed_runs": 31,
+          "p50_ms": 0.036199999999999996,
+          "p95_ms": 0.044,
+          "max_ms": 0.06889999999999999,
+          "mean_ms": 0.03798064516129033,
+          "cold_run1_ms": 0.06889999999999999,
+          "engine_p50_ms": 0.0215,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "mid",
+          "query_class": "mid",
+          "query": "tan",
+          "timed_runs": 31,
+          "p50_ms": 26.7734,
+          "p95_ms": 30.188699999999997,
+          "max_ms": 32.4962,
+          "mean_ms": 27.00159677419355,
+          "cold_run1_ms": 26.1402,
+          "engine_p50_ms": 25.711,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "broad",
+          "query_class": "broad",
+          "query": "qin",
+          "timed_runs": 31,
+          "p50_ms": 27.4059,
+          "p95_ms": 30.2036,
+          "max_ms": 30.209699999999998,
+          "mean_ms": 27.0845935483871,
+          "cold_run1_ms": 26.907400000000003,
+          "engine_p50_ms": 26.3979,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "prefix1",
+          "query_class": "prefix1",
+          "query": "q",
+          "timed_runs": 31,
+          "p50_ms": 24.8927,
+          "p95_ms": 29.2467,
+          "max_ms": 29.4683,
+          "mean_ms": 24.907951612903233,
+          "cold_run1_ms": 29.4683,
+          "engine_p50_ms": 23.9294,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "multi",
+          "query_class": "multi",
+          "query": "ser rue",
+          "timed_runs": 31,
+          "p50_ms": 111.4654,
+          "p95_ms": 123.3578,
+          "max_ms": 123.5279,
+          "mean_ms": 110.86041290322582,
+          "cold_run1_ms": 114.9059,
+          "engine_p50_ms": 110.6728,
+          "returned_hits": 20,
+          "candidate_count": 2196,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        }
+      ]
+    },
+    {
+      "machine": "rog16-windows",
+      "files": 1000000,
+      "status": "ok",
+      "commit": "fb5d0073586acd4e87d15f9a17c5ad852473da57",
+      "os": "windows-x86_64",
+      "build_profile": "release",
+      "runs": 31,
+      "warmups": 0,
+      "unique_names": 1000000,
+      "build_ms": 461835.0317,
+      "db_bytes": 682275384,
+      "peak_rss_bytes": null,
+      "wall_s": 776.176,
+      "preflight": {
+        "machine": "rog16-windows",
+        "files": 1000000,
+        "free_ram_gib": 10.89,
+        "free_disk_gib": 351.49,
+        "needed_disk_gib": 10.72
+      },
+      "queries": [
+        {
+          "query_id": "miss",
+          "query_class": "miss",
+          "query": "zqzqzq",
+          "timed_runs": 31,
+          "p50_ms": 0.0409,
+          "p95_ms": 0.0679,
+          "max_ms": 0.3043,
+          "mean_ms": 0.0515516129032258,
+          "cold_run1_ms": 0.3043,
+          "engine_p50_ms": 0.0,
+          "returned_hits": 0,
+          "candidate_count": 0,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "exact",
+          "query_class": "exact",
+          "query": "dex-fal-bro-0500000",
+          "timed_runs": 31,
+          "p50_ms": 0.5079,
+          "p95_ms": 0.892,
+          "max_ms": 1.3787999999999998,
+          "mean_ms": 0.5882774193548388,
+          "cold_run1_ms": 1.3787999999999998,
+          "engine_p50_ms": 0.4879,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "rare",
+          "query_class": "rare",
+          "query": "0500000",
+          "timed_runs": 31,
+          "p50_ms": 0.035800000000000005,
+          "p95_ms": 0.0522,
+          "max_ms": 0.0608,
+          "mean_ms": 0.03781612903225807,
+          "cold_run1_ms": 0.0405,
+          "engine_p50_ms": 0.0207,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "mid",
+          "query_class": "mid",
+          "query": "hen",
+          "timed_runs": 31,
+          "p50_ms": 33.4078,
+          "p95_ms": 42.0492,
+          "max_ms": 42.710499999999996,
+          "mean_ms": 33.27304838709677,
+          "cold_run1_ms": 34.9494,
+          "engine_p50_ms": 32.2327,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "broad",
+          "query_class": "broad",
+          "query": "qin",
+          "timed_runs": 31,
+          "p50_ms": 30.0602,
+          "p95_ms": 37.714,
+          "max_ms": 38.7731,
+          "mean_ms": 30.185261290322583,
+          "cold_run1_ms": 37.714,
+          "engine_p50_ms": 29.1082,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "prefix1",
+          "query_class": "prefix1",
+          "query": "q",
+          "timed_runs": 31,
+          "p50_ms": 29.9232,
+          "p95_ms": 35.211,
+          "max_ms": 36.7256,
+          "mean_ms": 30.323467741935485,
+          "cold_run1_ms": 27.4196,
+          "engine_p50_ms": 28.978,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "multi",
+          "query_class": "multi",
+          "query": "dex fal",
+          "timed_runs": 31,
+          "p50_ms": 54.9861,
+          "p95_ms": 66.26859999999999,
+          "max_ms": 66.9507,
+          "mean_ms": 57.0666193548387,
+          "cold_run1_ms": 47.254,
+          "engine_p50_ms": 54.0434,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        }
+      ]
+    },
+    {
+      "machine": "rog16-windows",
+      "files": 5000000,
+      "status": "ok",
+      "commit": "fb5d0073586acd4e87d15f9a17c5ad852473da57",
+      "os": "windows-x86_64",
+      "build_profile": "release",
+      "runs": 31,
+      "warmups": 0,
+      "unique_names": 5000000,
+      "build_ms": 2250662.1550999996,
+      "db_bytes": 3293123920,
+      "peak_rss_bytes": null,
+      "wall_s": 3415.196,
+      "preflight": {
+        "machine": "rog16-windows",
+        "files": 5000000,
+        "free_ram_gib": 13.47,
+        "free_disk_gib": 342.17,
+        "needed_disk_gib": 33.61
+      },
+      "queries": [
+        {
+          "query_id": "miss",
+          "query_class": "miss",
+          "query": "zqzqzq",
+          "timed_runs": 31,
+          "p50_ms": 0.0242,
+          "p95_ms": 0.0344,
+          "max_ms": 0.25989999999999996,
+          "mean_ms": 0.03268387096774194,
+          "cold_run1_ms": 0.25989999999999996,
+          "engine_p50_ms": 0.0,
+          "returned_hits": 0,
+          "candidate_count": 0,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "exact",
+          "query_class": "exact",
+          "query": "pa-fal-vil-2500000",
+          "timed_runs": 31,
+          "p50_ms": 0.4521,
+          "p95_ms": 0.7349,
+          "max_ms": 3.9919,
+          "mean_ms": 0.5809354838709677,
+          "cold_run1_ms": 3.9919,
+          "engine_p50_ms": 0.4357,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "rare",
+          "query_class": "rare",
+          "query": "2500000",
+          "timed_runs": 31,
+          "p50_ms": 0.0327,
+          "p95_ms": 0.0386,
+          "max_ms": 0.0392,
+          "mean_ms": 0.03328709677419355,
+          "cold_run1_ms": 0.0386,
+          "engine_p50_ms": 0.0186,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "mid",
+          "query_class": "mid",
+          "query": "ser",
+          "timed_runs": 31,
+          "p50_ms": 23.315700000000003,
+          "p95_ms": 24.1939,
+          "max_ms": 52.4527,
+          "mean_ms": 24.249729032258063,
+          "cold_run1_ms": 52.4527,
+          "engine_p50_ms": 22.4099,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "broad",
+          "query_class": "broad",
+          "query": "rue",
+          "timed_runs": 31,
+          "p50_ms": 26.1444,
+          "p95_ms": 40.8596,
+          "max_ms": 66.568,
+          "mean_ms": 30.102654838709675,
+          "cold_run1_ms": 66.568,
+          "engine_p50_ms": 25.11,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "prefix1",
+          "query_class": "prefix1",
+          "query": "r",
+          "timed_runs": 31,
+          "p50_ms": 23.6564,
+          "p95_ms": 39.4954,
+          "max_ms": 61.6093,
+          "mean_ms": 27.696887096774194,
+          "cold_run1_ms": 61.6093,
+          "engine_p50_ms": 23.0606,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "multi",
+          "query_class": "multi",
+          "query": "pa fal",
+          "timed_runs": 31,
+          "p50_ms": 41.6786,
+          "p95_ms": 69.07969999999999,
+          "max_ms": 108.8444,
+          "mean_ms": 49.333116129032256,
+          "cold_run1_ms": 108.8444,
+          "engine_p50_ms": 41.0293,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        }
+      ]
+    },
+    {
+      "machine": "rog16-windows",
+      "files": 10000000,
+      "status": "ok",
+      "commit": "fb5d0073586acd4e87d15f9a17c5ad852473da57",
+      "os": "windows-x86_64",
+      "build_profile": "release",
+      "runs": 31,
+      "warmups": 0,
+      "unique_names": 10000000,
+      "build_ms": 5125328.3217,
+      "db_bytes": 6452417992,
+      "peak_rss_bytes": null,
+      "wall_s": 7617.987,
+      "preflight": {
+        "machine": "rog16-windows",
+        "files": 10000000,
+        "free_ram_gib": 11.79,
+        "free_disk_gib": 336.24,
+        "needed_disk_gib": 62.22
+      },
+      "queries": [
+        {
+          "query_id": "miss",
+          "query_class": "miss",
+          "query": "zqzqzq",
+          "timed_runs": 31,
+          "p50_ms": 0.0384,
+          "p95_ms": 0.0558,
+          "max_ms": 0.3185,
+          "mean_ms": 0.04863548387096774,
+          "cold_run1_ms": 0.3185,
+          "engine_p50_ms": 0.0,
+          "returned_hits": 0,
+          "candidate_count": 0,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "exact",
+          "query_class": "exact",
+          "query": "nim-rue-zo-5000000",
+          "timed_runs": 31,
+          "p50_ms": 0.49319999999999997,
+          "p95_ms": 1.1539,
+          "max_ms": 2.8484000000000003,
+          "mean_ms": 0.6240129032258066,
+          "cold_run1_ms": 2.8484000000000003,
+          "engine_p50_ms": 0.4718,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "rare",
+          "query_class": "rare",
+          "query": "5000000",
+          "timed_runs": 31,
+          "p50_ms": 0.0343,
+          "p95_ms": 0.0496,
+          "max_ms": 0.1219,
+          "mean_ms": 0.038493548387096774,
+          "cold_run1_ms": 0.0414,
+          "engine_p50_ms": 0.0198,
+          "returned_hits": 1,
+          "candidate_count": 1,
+          "coverage": "complete",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "mid",
+          "query_class": "mid",
+          "query": "nim",
+          "timed_runs": 31,
+          "p50_ms": 24.8016,
+          "p95_ms": 35.29,
+          "max_ms": 94.7795,
+          "mean_ms": 27.6790935483871,
+          "cold_run1_ms": 94.7795,
+          "engine_p50_ms": 24.1264,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "broad",
+          "query_class": "broad",
+          "query": "gor",
+          "timed_runs": 31,
+          "p50_ms": 24.0043,
+          "p95_ms": 32.1729,
+          "max_ms": 70.5185,
+          "mean_ms": 25.685948387096772,
+          "cold_run1_ms": 70.5185,
+          "engine_p50_ms": 23.3713,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "prefix1",
+          "query_class": "prefix1",
+          "query": "g",
+          "timed_runs": 31,
+          "p50_ms": 25.8459,
+          "p95_ms": 29.2488,
+          "max_ms": 29.7925,
+          "mean_ms": 26.322154838709675,
+          "cold_run1_ms": 25.579,
+          "engine_p50_ms": 24.9962,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        },
+        {
+          "query_id": "multi",
+          "query_class": "multi",
+          "query": "nim rue",
+          "timed_runs": 31,
+          "p50_ms": 42.4433,
+          "p95_ms": 49.5149,
+          "max_ms": 87.6405,
+          "mean_ms": 44.15942580645161,
+          "cold_run1_ms": 87.6405,
+          "engine_p50_ms": 41.6277,
+          "returned_hits": 20,
+          "candidate_count": 5000,
+          "coverage": "truncated",
+          "hits_stable": true,
+          "outcomes": {
+            "ok": 31
+          }
+        }
+      ]
+    }
+  ],
+  "totals": {
+    "scales_ok": 12,
+    "scales_total": 12,
+    "timed_runs_total": 2604,
+    "non_ok_outcomes": 0,
+    "unstable_hit_counts": []
+  },
+  "not_measured": [
+    "WAL peak size (the bench does not sample the WAL)",
+    "OS page cache not dropped between runs (cold = run 1, not disk-cold)",
+    "rog16-windows peak RSS: the wrapper reports null (Start-Process -Wait does not expose the peak), so Windows memory is not measured",
+    "rog16-windows 5M rerun build took 2250 s versus 474 s in the invalid run; the cause of the slower build is not analysed",
+    "rog16-windows 5M run 1 was invalid (0 hits on every query, 156040-byte DB, reported ok). It is kept as raw/rog16-windows-5000000.run1-invalid-0hits.json and excluded. The cause is not confirmed: it ran while an orphaned 10M bench and cleanup were touching the same parent folder. The rog16 5M result in this report is a clean rerun into a fresh folder (3.29 GB DB, real hits).",
+    "Mac runs at 1M+ were moved to the internal disk after an aborted run on the external Portable2TB volume; the 100k external run was replaced"
+  ]
+}
