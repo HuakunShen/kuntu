@@ -78,6 +78,21 @@ pub fn format_rebuild_stats(stats: &IndexRebuildStats) -> String {
   )
 }
 
+/// One line for `watch`: what the live source delivered and what reconcile wrote.
+pub fn format_live_sync_stats(stats: &kuntu_index::LiveSyncStats) -> String {
+  let mut line = format!(
+    "live roots={} batches={} scopes={} writes={} full_rebuilds={}",
+    stats.roots, stats.batches, stats.scopes_reconciled, stats.writes, stats.full_rebuilds
+  );
+  for gap in &stats.gaps {
+    line.push_str(&format!("\ngap {gap}"));
+  }
+  for degraded in &stats.degraded {
+    line.push_str(&format!("\ndegraded {degraded}"));
+  }
+  line
+}
+
 pub fn format_refresh_stats(stats: &IndexRefreshStats) -> String {
   format!(
     "roots={} inserted={} updated={} deleted={} unchanged={} skipped={} errors={}",

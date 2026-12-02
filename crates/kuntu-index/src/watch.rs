@@ -15,7 +15,7 @@ use crate::incremental::{
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Events beyond this in one batch are treated as an overflow, not stored one by one.
 const MAX_EVENTS_PER_BATCH: usize = DIRTY_OVERFLOW_LIMIT * 4;
@@ -187,10 +187,60 @@ impl ChangeSource for WatchSource {
   }
 }
 
+impl KuntuIndex {
+  pub(crate) fn live_sync_watched(
+    &mut self,
+    config: &SearchConfig,
+    duration: Duration,
+  ) -> Result<LiveSyncStats> {
+    let roots: Vec<SearchRoot> = config
+      .roots
+      .iter()
+      .filter(|root| root.enabled)
+      .cloned()
+      .collect();
+    let mut stats = LiveSyncStats {
+      roots: roots.len(),
+      ..LiveSyncStats::default()
+    };
+    // Start every watch before resuming, so a change made during the resume is not missed.
+    let mut sources = Vec::with_capacity(roots.len());
+    for root in &roots {
+      let mut source = WatchSource::start(&root.path)?;
+      match self.resume_source(root, &mut source)? {
+        Resume::Continued => {}
+        Resume::Gap(reason) => stats
+          .gaps
+          .push(format!("{}: {reason}", root.path.display())),
+      }
+      if let Some(reason) = source.degraded() {
+        stats
+          .degraded
+          .push(format!("{}: {reason}", root.path.display()));
+      }
+      sources.push((root.clone(), source));
+    }
+    let deadline = std::time::Instant::now() + duration;
+    loop {
+      for (root, source) in sources.iter_mut() {
+        stats.batches += self.pump_source(root, source)?;
+      }
+      let step = self.reconcile_pending(usize::MAX)?;
+      stats.scopes_reconciled += step.processed;
+      stats.writes += step.writes;
+      stats.full_rebuilds += step.full_rebuilds;
+      if std::time::Instant::now() >= deadline {
+        break;
+      }
+    }
+    Ok(stats)
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::incremental::tests::{dir_scope, drain, fresh_snapshot, temp_dir};
+  use crate::incremental::tests::{drain, fresh_snapshot, temp_dir};
   use std::fs;
   use std::time::Duration;
 
@@ -211,6 +261,37 @@ mod tests {
     assert_eq!(mapped, Some(DirtyScope::Directory(index_root.join("a"))));
     assert_eq!(root_scope, Some(DirtyScope::Directory(index_root.clone())));
     assert_eq!(source.scope_for(Path::new("/elsewhere/file")), None);
+  }
+
+  #[test]
+  fn live_sync_applies_changes_made_while_it_runs() {
+    let root = temp_dir("live-sync");
+    fs::create_dir_all(root.join("keep")).unwrap();
+    fs::write(root.join("keep/old.md"), "old\n").unwrap();
+    fs::write(root.join("gone.md"), "gone\n").unwrap();
+    let config = SearchConfig {
+      roots: vec![SearchRoot::new(&root)],
+    };
+    let index_root = config.roots[0].path.clone();
+    let mutator_root = index_root.clone();
+    let mutator = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(800));
+      fs::create_dir_all(mutator_root.join("fresh")).unwrap();
+      fs::write(mutator_root.join("fresh/new.md"), "new\n").unwrap();
+      fs::remove_file(mutator_root.join("gone.md")).unwrap();
+      fs::write(mutator_root.join("keep/old.md"), "old, now longer\n").unwrap();
+    });
+    let mut index = KuntuIndex::open_memory().unwrap();
+    let stats = index.live_sync(&config, Duration::from_secs(4)).unwrap();
+    mutator.join().unwrap();
+    // A final pass catches anything delivered at the very end of the window.
+    drain(&mut index);
+    let matches = index.snapshot().unwrap() == fresh_snapshot(&config);
+    fs::remove_dir_all(&root).unwrap();
+
+    assert_eq!(stats.roots, 1);
+    assert_eq!(stats.gaps.len(), 1);
+    assert!(matches, "live sync did not converge: {stats:?}");
   }
 
   #[test]

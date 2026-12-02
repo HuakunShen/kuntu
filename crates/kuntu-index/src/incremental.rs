@@ -94,6 +94,20 @@ pub struct PendingStats {
   pub whole_root: bool,
 }
 
+/// Totals from one `live_sync` run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiveSyncStats {
+  pub roots: usize,
+  pub batches: usize,
+  pub scopes_reconciled: usize,
+  pub writes: usize,
+  pub full_rebuilds: usize,
+  /// Why a root started from a rebuild instead of a resumed position.
+  pub gaps: Vec<String>,
+  /// Why a root's watch covers only part of its tree.
+  pub degraded: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReconcileStats {
   pub processed: usize,
@@ -322,6 +336,27 @@ impl KuntuIndex {
   pub(crate) fn apply_dirty_request(&mut self, root: &SearchRoot, payload: &str) -> Result<()> {
     let (_, scopes) = dirty_payload_decode(payload)?;
     self.enqueue_dirty(root, &scopes, None).map(|_| ())
+  }
+
+  /// Watches every enabled root for `duration`, reconciling each change as it arrives.
+  /// Needs the writer lease. Live sources exist on macOS and Linux only.
+  pub fn live_sync(
+    &mut self,
+    config: &SearchConfig,
+    duration: std::time::Duration,
+  ) -> Result<LiveSyncStats> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+      self.live_sync_watched(config, duration)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+      let _ = (config, duration);
+      Err(IndexError::Io(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "live sync is not available on this platform",
+      )))
+    }
   }
 
   /// What is queued for one root.

@@ -20,9 +20,9 @@ use kuntu_provider_spotlight::SpotlightProvider;
 use kuntu_store::{Home, StoreMode};
 use kuntu_watcher::{run_polling_watch, WatchOptions};
 use output::{
-  format_bench_stats, format_daemon_stats, format_explain_text, format_rebuild_stats,
-  format_refresh_stats, format_repair_stats, format_results_json, format_results_text,
-  format_status, format_watch_stats,
+  format_bench_stats, format_daemon_stats, format_explain_text, format_live_sync_stats,
+  format_rebuild_stats, format_refresh_stats, format_repair_stats, format_results_json,
+  format_results_text, format_status, format_watch_stats,
 };
 
 #[derive(Debug, Clone)]
@@ -290,6 +290,13 @@ fn run_watch_command(
     if !index.acquire_writer().map_err(|e| e.to_string())? {
       return Err("Indexer lease busy; watch requires a holder.".into());
     }
+  }
+  if cfg!(any(target_os = "macos", target_os = "linux")) {
+    // Live events drive the incremental engine. Only changed directories are re-read.
+    let stats = index
+      .live_sync(config, Duration::from_millis(duration_ms))
+      .map_err(|err| err.to_string())?;
+    return Ok(format_live_sync_stats(&stats));
   }
   let options = WatchOptions::new(config.clone())
     .with_duration(Duration::from_millis(duration_ms))
