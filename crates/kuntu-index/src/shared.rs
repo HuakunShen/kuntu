@@ -65,6 +65,7 @@ thread_local! {
   pub(crate) static OPEN_INTEGRITY_CHECKS: Cell<usize> = const { Cell::new(0) };
   pub(crate) static OPEN_CHECK_TIMEOUT: Cell<i64> = const { Cell::new(0) };
 }
+#[cfg(unix)]
 fn injected_open_error(_raw: &rusqlite::Connection) -> rusqlite::Result<()> {
   #[cfg(test)]
   {
@@ -84,6 +85,7 @@ fn injected_open_error(_raw: &rusqlite::Connection) -> rusqlite::Result<()> {
   }
   Ok(())
 }
+#[cfg(unix)]
 fn opening_check(raw: &rusqlite::Connection) -> rusqlite::Result<()> {
   injected_open_error(raw)?;
   // Header validation is bounded; schema, identity and floors follow in from_raw.
@@ -91,6 +93,7 @@ fn opening_check(raw: &rusqlite::Connection) -> rusqlite::Result<()> {
     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
     .map(|_| ())
 }
+#[cfg(unix)]
 fn recovery_check(raw: &rusqlite::Connection) -> rusqlite::Result<String> {
   injected_open_error(raw)?;
   #[cfg(test)]
@@ -101,6 +104,7 @@ fn corruption_error(error: &IndexError) -> bool {
   matches!(error, IndexError::Engine(e) if matches!(e.sqlite_error_code(),
     Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)))
 }
+#[cfg(unix)]
 fn confirmed_corruption(checked: rusqlite::Result<String>) -> Result<bool> {
   match checked {
     Ok(s) => Ok(s != "ok"),
@@ -133,17 +137,18 @@ pub(crate) fn evidence_span() -> Option<EvidenceSpan> {
 impl EvidenceSpan {
   pub(crate) fn finish(self, phase: &str, details: serde_json::Value) -> Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let record = serde_json::json!({"pid":std::process::id(),"phase":phase,"start_us":self.start_us,
       "end_us":SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros(),"wall_us":self.started.elapsed().as_micros(),"details":details});
     let mut bytes = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
     bytes.push(b'\n');
-    std::fs::OpenOptions::new()
-      .append(true)
-      .create(true)
-      .mode(0o600)
-      .open(self.path)?
-      .write_all(&bytes)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::OpenOptionsExt;
+      options.mode(0o600);
+    }
+    options.open(self.path)?.write_all(&bytes)?;
     Ok(())
   }
 }
@@ -180,6 +185,7 @@ impl KuntuIndex {
   pub(crate) fn checked<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
     self.detect_corruption(operation())
   }
+  #[cfg(unix)]
   fn revalidate_home(home: &Home, minor: i64) -> Result<()> {
     let writer = home
       .lock("indexer.lock", false)?
@@ -236,6 +242,20 @@ impl KuntuIndex {
   pub fn open_shared(home: Home, readonly: bool, consumer: &str) -> Result<Self> {
     Self::open_shared_minor(home, readonly, consumer, BUILD_MINOR)
   }
+  /// Shared stores need descriptor pinning. Other platforms refuse them before any file is touched.
+  #[cfg(not(unix))]
+  pub fn open_shared_minor(
+    _home: Home,
+    _readonly: bool,
+    _consumer: &str,
+    _minor: i64,
+  ) -> Result<Self> {
+    Err(IndexError::Io(std::io::Error::new(
+      std::io::ErrorKind::Unsupported,
+      "Shared stores are unsupported on this platform.",
+    )))
+  }
+  #[cfg(unix)]
   pub fn open_shared_minor(home: Home, readonly: bool, consumer: &str, minor: i64) -> Result<Self> {
     // Lowering the supported minor is conservative (and useful to probes).
     // A caller cannot claim structures this compiled engine cannot maintain.
@@ -299,6 +319,7 @@ impl KuntuIndex {
     }
   }
   pub(crate) fn open_private(path: &Path, readonly: bool) -> Result<Self> {
+    #[cfg(unix)]
     kuntu_vfs::register()?;
     let flags = if readonly {
       rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -306,14 +327,14 @@ impl KuntuIndex {
       rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
     };
     if !readonly {
-      use std::os::unix::fs::OpenOptionsExt;
-      let _ = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(nix_flags())
-        .open(path)?;
+      let mut options = std::fs::OpenOptions::new();
+      options.write(true).create(true).truncate(false);
+      #[cfg(unix)]
+      {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(nix_flags());
+      }
+      let _ = options.open(path)?;
     }
     // Read the format before choosing either engine. A v2 source stays v2;
     // the old constructor opens exactly the supplied path through its backend.
@@ -514,10 +535,20 @@ impl KuntuIndex {
       search_profile: Cell::new(SearchProfile::default()),
     })
   }
+  /// Descriptor-pinned import is unix-only; other platforms refuse it before reading the source.
+  #[cfg(not(unix))]
+  pub fn import_v2(&mut self, _source: &Path) -> Result<RebuildStats> {
+    Err(IndexError::Io(std::io::Error::new(
+      std::io::ErrorKind::Unsupported,
+      "Shared-store import is unsupported on this platform.",
+    )))
+  }
+  #[cfg(unix)]
   pub fn import_v2(&mut self, source: &Path) -> Result<RebuildStats> {
     let result = self.import_v2_inner(source);
     self.detect_corruption(result)
   }
+  #[cfg(unix)]
   fn import_v2_inner(&mut self, source: &Path) -> Result<RebuildStats> {
     self.ensure_lease()?;
     let home = self.home.as_ref().ok_or(IndexError::LeaseRequired)?;
@@ -950,7 +981,7 @@ impl KuntuIndex {
     for (id, root, stamp) in &candidates {
       self.check_cancelled()?;
       if *root == root_id && *stamp != gen {
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         m2_tests::cleanup_delay(self.home.as_ref());
         deleted += tx
           .conn
@@ -1400,6 +1431,7 @@ impl KuntuIndex {
     block_on(tx.commit())
   }
 }
+#[cfg(unix)]
 fn nix_flags() -> i32 {
   // O_NOFOLLOW is platform specific; use nix's safe constants.
   #[cfg(target_os = "macos")]
@@ -1577,10 +1609,12 @@ pub(crate) fn sqlite_runtime_supported(number: i32) -> bool {
   number >= 3_051_003
 }
 
+#[cfg(unix)]
 struct ImportSnapshot {
   home: Home,
   created: Vec<String>,
 }
+#[cfg(unix)]
 impl Drop for ImportSnapshot {
   fn drop(&mut self) {
     for name in &self.created {

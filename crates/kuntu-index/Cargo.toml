@@ -12,15 +12,18 @@ kuntu-crawler = { path = "../kuntu-crawler" }
 kuntu-legacy-index.workspace = true
 rusqlite.workspace = true
 kuntu-store.workspace = true
-kuntu-vfs.workspace = true
 futures.workspace = true
 serde_json.workspace = true
 zstd.workspace = true
-nix.workspace = true
 getrandom.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 notify = "8.2"
+
+# The SQLite VFS and its C build are POSIX-only; Windows builds run without them.
+[target.'cfg(unix)'.dependencies]
+kuntu-vfs.workspace = true
+nix.workspace = true
 
 [lib]
 path = "src/lib.rs"

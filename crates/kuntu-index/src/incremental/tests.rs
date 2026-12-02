@@ -1,6 +1,8 @@
 //! Synthetic-event tests for the KU-5 engine. Filesystem fixtures live in the OS temp
 //! directory; no test touches a real Kuntu home.
 use super::*;
+// Used only by the unix-gated cases below.
+#[cfg(unix)]
 use rusqlite::params;
 use std::collections::{BTreeSet, VecDeque};
 use std::fs;
@@ -58,6 +60,8 @@ pub(crate) fn fresh_snapshot(config: &SearchConfig) -> EntrySnapshot {
   fresh.snapshot().unwrap()
 }
 
+// No caller at 08ed121 either; kept as the equivalence check for future KU-5 cases.
+#[allow(dead_code)]
 pub(crate) fn assert_matches_full_rebuild(index: &KuntuIndex, config: &SearchConfig) {
   assert_eq!(index.snapshot().unwrap(), fresh_snapshot(config));
 }
@@ -188,6 +192,7 @@ fn synthetic_events_match_a_full_rebuild_after_mixed_changes() {
 }
 
 #[test]
+#[cfg(unix)] // directory identity is the unix inode; Windows replaces open directories differently
 fn replaced_directory_at_the_same_path_is_rescanned() {
   let (root, mut index, config) = fixture("replace", |root| {
     fs::create_dir_all(root.join("dir")).unwrap();
@@ -544,6 +549,7 @@ fn pump_stores_every_ready_batch() {
 }
 
 #[test]
+#[cfg(unix)] // needs a shared store, which only unix can open
 fn minor_one_store_gains_the_directory_identity_column_on_open() {
   // Stores need a real (non-symlinked) directory, so use the scratch dir the store tests use.
   let scratch = PathBuf::from(
@@ -605,6 +611,7 @@ fn minor_one_store_gains_the_directory_identity_column_on_open() {
 }
 
 #[test]
+#[cfg(unix)] // directory identity is the unix inode; Windows replaces open directories differently
 fn only_directories_carry_an_identity_after_a_full_build() {
   let (root, index, config) = fixture("identity", |root| {
     fs::create_dir_all(root.join("dir")).unwrap();
@@ -655,6 +662,7 @@ fn an_unchanged_directory_rescan_writes_nothing() {
 }
 
 #[test]
+#[cfg(unix)] // directory identity is the unix inode; Windows replaces open directories differently
 fn replaced_root_directory_forces_a_root_rebuild() {
   let (root, mut index, config) = fixture("root-replaced", |root| {
     fs::write(root.join("old.md"), "old\n").unwrap();
@@ -732,6 +740,7 @@ fn incremental_passes_keep_the_root_ready() {
 }
 
 #[test]
+#[cfg(unix)] // needs a shared store, which only unix can open
 fn non_writer_handoff_is_applied_by_the_writer() {
   // Stores need a real (non-symlinked) directory, so use the scratch dir the store tests use.
   let scratch = PathBuf::from(

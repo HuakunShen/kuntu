@@ -495,6 +495,8 @@ fn content_length(headers: &[u8]) -> Option<usize> {
 }
 
 #[cfg(test)]
+// Its only caller is the unix-gated stalled-write case, so non-unix test builds leave it unused.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn write_http_response(
   stream: &mut TcpStream,
   response: &HttpResponse,
@@ -693,6 +695,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg(unix)] // needs a shared store, which only unix can open
   fn r1_status_excludes_prior_daemon_roots() {
     let base = temp_dir("status-scope");
     fs::create_dir_all(&base).unwrap();
@@ -804,6 +807,7 @@ mod tests {
     std::env::temp_dir().join(format!("kuntu-daemon-{name}-{nonce}"))
   }
   #[test]
+  #[cfg(unix)] // needs a shared store, which only unix can open
   fn non_holder_bulk_endpoint_queues_and_empty_search_is_rejected() {
     let base = PathBuf::from(std::env::var_os("KUNTU_TEST_DIR").expect("scratch KUNTU_TEST_DIR"));
     let home = Home::open(&base.join(format!("daemon-shared-{}", std::process::id()))).unwrap();
@@ -885,6 +889,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg(unix)] // needs a shared store, which only unix can open
   fn strict_daemon_admission_ignores_another_consumers_union() {
     let base = PathBuf::from(std::env::var_os("KUNTU_TEST_DIR").expect("scratch directory"));
     let path = base.join(format!("daemon-policy-{}", std::process::id()));
@@ -1209,6 +1214,7 @@ mod deadline_tests {
     );
   }
   #[test]
+  #[cfg(unix)] // Windows loopback buffers the whole 64 MiB body, so the stall never reaches the deadline
   fn stalled_response_writes_have_an_absolute_deadline() {
     let (mut server, client) = pair();
     let blocked = thread::spawn(move || {

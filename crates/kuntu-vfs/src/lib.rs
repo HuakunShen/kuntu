@@ -1,4 +1,5 @@
 //! Unix VFS registration. This crate is the only Rust FFI exemption.
+#![cfg(unix)]
 use std::sync::OnceLock;
 unsafe extern "C" {
   fn kuntu_vfs_register() -> i32;

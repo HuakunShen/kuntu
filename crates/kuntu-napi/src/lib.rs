@@ -702,7 +702,9 @@ mod tests {
   use kuntu_index::KuntuIndex;
 
   use super::*;
+  // Corrupts the on-disk database through a Unix file offset; Unix only.
   #[test]
+  #[cfg(unix)]
   fn cached_native_reader_releases_corrupt_epoch_before_revalidation() {
     use std::os::unix::fs::FileExt;
     let base = std::env::temp_dir().join(format!(

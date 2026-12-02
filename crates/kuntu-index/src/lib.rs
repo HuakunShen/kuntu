@@ -303,6 +303,7 @@ impl KuntuIndex {
     Self::open_private(path.as_ref(), true)
   }
   pub fn open_memory() -> Result<Self> {
+    #[cfg(unix)]
     kuntu_vfs::register()?;
     Self::from_raw(
       rusqlite::Connection::open_in_memory()?,
@@ -443,7 +444,7 @@ impl KuntuIndex {
               })?;
           checkpoint.finish("checkpoint", serde_json::json!({"kind":"explicit_passive","busy":result.0,"wal_pages":result.1,"checkpointed_pages":result.2}))?;
         }
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         m2_tests::record_batch(rows);
         let threshold = std::env::var("KUNTU_FAULT_ROWS")
           .ok()
@@ -3340,7 +3341,8 @@ mod tests {
 
 #[cfg(test)]
 mod m2_acceptance;
-#[cfg(test)]
+// Shared-store regression contracts: they use descriptor-pinned opens and POSIX file APIs.
+#[cfg(all(test, unix))]
 mod m2_tests;
 
 fn legacy_error(e: kuntu_legacy_index::IndexError) -> IndexError {

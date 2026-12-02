@@ -1,15 +1,26 @@
 //! Foreground process probe for real crash, skew, lease and stress evidence.
+#[cfg(unix)]
 use kuntu_core::{SearchConfig, SearchQuery, SearchRoot};
+#[cfg(unix)]
 use kuntu_index::{KuntuIndex, WriterService};
+#[cfg(unix)]
 use kuntu_store::Home;
+#[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
+#[cfg(unix)]
 fn mark(text: &str) -> std::io::Result<()> {
   if let Ok(p) = std::env::var("KUNTU_FAULT_MARKER") {
     std::fs::write(p, text)?;
   }
   Ok(())
 }
+#[cfg(not(unix))]
+fn main() {
+  eprintln!("m2_probe drives the unix SQLite VFS and runs on unix only.");
+}
+#[cfg(unix)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
   let a: Vec<_> = std::env::args().collect();
   let home = Home::open(Path::new(&a[2]))?;

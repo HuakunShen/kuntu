@@ -402,10 +402,13 @@ mod tests {
   use super::*;
 
   fn explicit_private_fixture(label: &str) -> (PathBuf, PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let parent = temp_dir(label);
     fs::create_dir_all(&parent).unwrap();
-    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let root = parent.join("files");
     fs::create_dir(&root).unwrap();
     let path = parent.join("index.v3.db");
