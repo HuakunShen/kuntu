@@ -44,6 +44,7 @@ pub(crate) fn crawl_cancellable(
   }
   Ok((entries, idents, stats))
 }
+#[allow(clippy::too_many_arguments)]
 fn visit(
   path: &Path,
   depth: usize,

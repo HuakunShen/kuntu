@@ -209,6 +209,9 @@ struct DiskChild {
 impl KuntuIndex {
   /// Queues scopes and, when given, the source position in one transaction.
   /// Requires the writer lease.
+  ///
+  /// A scope with a `..` component, or one that is not under `root`, fails the
+  /// whole call with `InvalidInput` and nothing is queued or stored.
   pub fn enqueue_dirty(
     &mut self,
     root: &SearchRoot,
@@ -216,11 +219,12 @@ impl KuntuIndex {
     cursor: Option<&StoredCursor>,
   ) -> Result<EnqueueStats> {
     self.check_cancelled()?;
+    let scopes = checked_scopes(&root.path, scopes)?;
     self.ensure_lease()?;
     let root_id = self.engine_root_id(root)?;
     let tx = self.conn.begin_writer_txn(false)?;
     let mut stats = EnqueueStats::default();
-    for scope in scopes {
+    for scope in &scopes {
       if queue_scope(&tx.conn.raw, root_id, scope)? {
         stats.collapsed_to_root = true;
       }
@@ -398,7 +402,9 @@ impl KuntuIndex {
 
   /// Hands dirty scopes to the writer through the `requests` table (design 8.6).
   /// Any process may call this. Too many scopes fall back to a `refresh` request.
+  /// Scopes are checked as in `enqueue_dirty`.
   pub fn submit_dirty(&mut self, root: &SearchRoot, scopes: &[DirtyScope]) -> Result<i64> {
+    let scopes = checked_scopes(&root.path, scopes)?;
     let (kind, payload) = if scopes.len() > DIRTY_OVERFLOW_LIMIT {
       (
         "refresh",
@@ -406,7 +412,7 @@ impl KuntuIndex {
           .map_err(|e| std::io::Error::other(e.to_string()))?,
       )
     } else {
-      ("dirty", dirty_payload_encode(root, scopes))
+      ("dirty", dirty_payload_encode(root, &scopes))
     };
     let tx = self.conn.begin_writer_txn(false)?;
     tx.conn.raw.execute(
@@ -657,7 +663,9 @@ impl KuntuIndex {
       params![root_id, path, seq],
     )?;
     // A replaced root or a changed policy makes every stored row suspect (design 8.5).
-    if root_changed(&tx.conn.raw, root_id, &root)? {
+    // So does a queued path that leaves the root, stored before scopes were checked:
+    // it is never read, and the rebuild drops any row it already produced.
+    if path_under_root(&root, &scope).is_none() || root_changed(&tx.conn.raw, root_id, &root)? {
       collapse_to_root(&tx.conn.raw, root_id)?;
       block_on(tx.commit())?;
       return Ok(ScopeOutcome::default());
@@ -721,6 +729,43 @@ impl KuntuIndex {
     block_on(tx.commit())?;
     Ok(outcome)
   }
+}
+
+/// The lexically normalized form of `path` (no `.`, no repeated or trailing
+/// separators) when it stays under `root`. `..` is refused outright: resolving
+/// it by text is wrong behind a symlink.
+fn path_under_root(root: &Path, path: &Path) -> Option<PathBuf> {
+  if path.components().any(|c| c == Component::ParentDir) {
+    return None;
+  }
+  let normalized: PathBuf = path.components().collect();
+  normalized.starts_with(root).then_some(normalized)
+}
+
+/// Every scope normalized, or an error for the whole batch.
+fn checked_scopes(root: &Path, scopes: &[DirtyScope]) -> Result<Vec<DirtyScope>> {
+  let check = |path: &Path| {
+    path_under_root(root, path).ok_or_else(|| {
+      IndexError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!(
+          "dirty scope {} is not under root {}",
+          path.display(),
+          root.display()
+        ),
+      ))
+    })
+  };
+  scopes
+    .iter()
+    .map(|scope| {
+      Ok(match scope {
+        DirtyScope::Directory(path) => DirtyScope::Directory(check(path)?),
+        DirtyScope::Subtree(path) => DirtyScope::Subtree(check(path)?),
+        DirtyScope::WholeRoot => DirtyScope::WholeRoot,
+      })
+    })
+    .collect()
 }
 
 /// Queues one scope. Returns `true` when this insert collapsed the queue into one `WholeRoot`.

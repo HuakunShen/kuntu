@@ -951,3 +951,193 @@ fn pre_minor_two_private_store_gains_the_identity_column_on_open() {
   assert!(column_readable);
   assert!(matches);
 }
+
+/// A scope that leaves the root, or that could (any `..`), is refused before it is queued.
+#[test]
+fn scopes_that_leave_the_root_are_refused_and_nothing_outside_is_indexed() {
+  let outside = temp_dir("escape-target");
+  fs::create_dir_all(&outside).unwrap();
+  let (root, mut index, config) = fixture("escape", |root| {
+    fs::create_dir_all(root.join("a")).unwrap();
+  });
+  fs::write(outside.join("outside-note.md"), "note\n").unwrap();
+  let name = outside.file_name().unwrap();
+  let mut sibling = root.clone().into_os_string();
+  sibling.push("-sibling");
+  let bad = [
+    root.join("..").join(name),
+    root.join("a/../..").join(name),
+    root.join("./a/../..").join(name),
+    root.join(".."),
+    root.join("a/.."),
+    PathBuf::from("./a/../../x"),
+    PathBuf::from("../x"),
+    PathBuf::from("a"),
+    PathBuf::new(),
+    outside.clone(),
+    root.parent().unwrap().to_path_buf(),
+    PathBuf::from(sibling),
+  ];
+
+  let mut accepted = Vec::new();
+  let mut leaked = BTreeSet::new();
+  for path in &bad {
+    for scope in [dir_scope(path), DirtyScope::Subtree(path.clone())] {
+      let refused = matches!(
+        index.enqueue_dirty(&config.roots[0], std::slice::from_ref(&scope), None),
+        Err(IndexError::Io(ref error)) if error.kind() == std::io::ErrorKind::InvalidInput
+      );
+      if !refused || index.pending(&config.roots[0]).unwrap().scopes != 0 {
+        accepted.push(scope);
+      }
+      drain(&mut index);
+      // Checked per scope: a later full rebuild would erase the evidence.
+      leaked.extend(
+        index
+          .snapshot()
+          .unwrap()
+          .into_keys()
+          .filter(|path| path.contains("outside-note")),
+      );
+    }
+  }
+  fs::remove_dir_all(&root).unwrap();
+  fs::remove_dir_all(&outside).unwrap();
+
+  assert!(leaked.is_empty(), "indexed outside the root: {leaked:?}");
+  assert!(accepted.is_empty(), "not refused: {accepted:#?}");
+}
+
+#[test]
+fn one_bad_scope_refuses_the_whole_batch_and_keeps_the_position() {
+  let (root, mut index, config) = fixture("escape-batch", |_| {});
+  let result = index.ingest_batch(
+    &config.roots[0],
+    &identity("v1", Some("j1")),
+    ChangeBatch {
+      scopes: vec![dir_scope(&root), dir_scope(root.join("../x"))],
+      cursor: Some("5".to_string()),
+      lossy: None,
+    },
+  );
+  let pending = index.pending(&config.roots[0]).unwrap();
+  let stored = index.stored_cursor(&config.roots[0]).unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert!(result.is_err());
+  assert_eq!(pending.scopes, 0);
+  assert_eq!(stored, None);
+}
+
+#[test]
+fn handoff_and_writer_refuse_a_scope_that_leaves_the_root() {
+  let (root, mut index, config) = fixture("escape-handoff", |_| {});
+  let scopes = [dir_scope(root.join("../x"))];
+
+  let submitted = index.submit_dirty(&config.roots[0], &scopes);
+  let requests: i64 = index
+    .conn
+    .raw
+    .query_row("SELECT count(*) FROM requests", [], |r| r.get(0))
+    .unwrap();
+  // A request written by an older client still reaches the writer.
+  let payload = dirty_payload_encode(&config.roots[0], &scopes);
+  let applied = index.apply_dirty_request(&config.roots[0], &payload);
+  let pending = index.pending(&config.roots[0]).unwrap();
+  fs::remove_dir_all(&root).unwrap();
+
+  assert!(submitted.is_err());
+  assert_eq!(requests, 0);
+  assert!(applied.is_err());
+  assert_eq!(pending.scopes, 0);
+}
+
+/// A queue persisted before the check existed must not be able to read outside either.
+#[test]
+fn escaping_row_already_in_the_queue_is_not_read() {
+  let outside = temp_dir("queued-target");
+  fs::create_dir_all(&outside).unwrap();
+  let (root, mut index, config) = fixture("escape-queued", |_| {});
+  fs::write(outside.join("outside-note.md"), "note\n").unwrap();
+  let escaping = root.join("..").join(outside.file_name().unwrap());
+  index
+    .conn
+    .raw
+    .execute(
+      "INSERT INTO dirty_paths(root_id,path,reason,queued_at) VALUES(?1,?2,'D',1)",
+      rusqlite::params![root_id_of(&index, &config), escaping.to_string_lossy()],
+    )
+    .unwrap();
+
+  let stats = drain(&mut index);
+  let leaked = index
+    .snapshot()
+    .unwrap()
+    .keys()
+    .any(|path| path.contains("outside-note"));
+  fs::remove_dir_all(&root).unwrap();
+  fs::remove_dir_all(&outside).unwrap();
+
+  assert!(!leaked);
+  assert_eq!(stats.remaining, 0);
+  assert_eq!(stats.full_rebuilds, 1);
+}
+
+#[test]
+fn sub_path_spelled_with_dots_and_slashes_still_refreshes() {
+  let (root, mut index, config) = fixture("spelling", |root| {
+    fs::create_dir_all(root.join("a/b")).unwrap();
+    fs::create_dir_all(root.join("..c")).unwrap();
+  });
+  fs::write(root.join("a/b/new.md"), "new\n").unwrap();
+  fs::write(root.join("..c/new.md"), "new\n").unwrap();
+  let mut spelled = root.clone().into_os_string();
+  spelled.push("/./a/./b/");
+
+  let stats = index
+    .enqueue_dirty(
+      &config.roots[0],
+      &[dir_scope(spelled), dir_scope(root.join("..c"))],
+      None,
+    )
+    .unwrap();
+  let done = drain(&mut index);
+  let matches = index.snapshot().unwrap() == fresh_snapshot(&config);
+  fs::remove_dir_all(&root).unwrap();
+
+  assert!(!stats.collapsed_to_root);
+  assert_eq!(done.full_rebuilds, 0);
+  assert!(matches, "incremental result differs from a full rebuild");
+}
+
+#[test]
+#[cfg(unix)]
+fn link_that_points_outside_is_not_followed_when_it_is_the_scope() {
+  let outside = temp_dir("link-target");
+  fs::create_dir_all(&outside).unwrap();
+  let (root, mut index, config) = fixture("link-scope", |root| {
+    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+  });
+  fs::write(outside.join("outside-note.md"), "note\n").unwrap();
+
+  index
+    .enqueue_dirty(
+      &config.roots[0],
+      &[
+        DirtyScope::Subtree(root.join("link")),
+        DirtyScope::Subtree(root.clone()),
+      ],
+      None,
+    )
+    .unwrap();
+  drain(&mut index);
+  let leaked = index
+    .snapshot()
+    .unwrap()
+    .keys()
+    .any(|path| path.contains("outside-note"));
+  fs::remove_dir_all(&root).unwrap();
+  fs::remove_dir_all(&outside).unwrap();
+
+  assert!(!leaked);
+}
