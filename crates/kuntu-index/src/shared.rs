@@ -1441,7 +1441,7 @@ fn nix_flags() -> i32 {
   // Android uses the Linux value for O_NOFOLLOW.
   #[cfg(any(target_os = "linux", target_os = "android"))]
   {
-    0x20000
+    nix::fcntl::OFlag::O_NOFOLLOW.bits()
   }
 }
 /// Scopes reconciled per writer-loop tick, so queued requests are still drained promptly.

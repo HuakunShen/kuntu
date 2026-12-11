@@ -1658,6 +1658,7 @@ mod tests {
     fs::create_dir_all(&root).unwrap();
     let target = root.join("target.sqlite");
     drop(KuntuIndex::open_private(&target, false).unwrap());
+    let target_bytes = fs::read(&target).unwrap();
 
     let link = root.join("linked.sqlite");
     symlink(&target, &link).unwrap();
@@ -1665,13 +1666,26 @@ mod tests {
       .err()
       .expect("writable private store creation must refuse a symlink path");
     assert!(
-      matches!(&error, IndexError::Io(_)),
+      matches!(&error, IndexError::Io(error) if error.raw_os_error() == Some(nix::errno::Errno::ELOOP as i32)),
       "unexpected error: {error}"
     );
+    assert_eq!(fs::read(&target).unwrap(), target_bytes);
     assert!(fs::symlink_metadata(&link)
       .unwrap()
       .file_type()
       .is_symlink());
+
+    let dangling_target = root.join("missing.sqlite");
+    let dangling_link = root.join("dangling.sqlite");
+    symlink(&dangling_target, &dangling_link).unwrap();
+    let error = KuntuIndex::open_private(&dangling_link, false)
+      .err()
+      .expect("writable private store creation must refuse a dangling symlink path");
+    assert!(
+      matches!(&error, IndexError::Io(error) if error.raw_os_error() == Some(nix::errno::Errno::ELOOP as i32)),
+      "unexpected error: {error}"
+    );
+    assert!(!dangling_target.exists(), "dangling symlink target was created");
 
     remove_dir_all_if_exists(&root).unwrap();
   }
