@@ -1649,6 +1649,33 @@ mod tests {
     std::env::temp_dir().join(format!("kuntu-index-{name}-{nonce}-{}", std::process::id()))
   }
 
+  #[cfg(unix)]
+  #[test]
+  fn private_store_creation_refuses_symlink_database_paths() {
+    use std::os::unix::fs::symlink;
+
+    let root = temp_dir("private-symlink");
+    fs::create_dir_all(&root).unwrap();
+    let target = root.join("target.sqlite");
+    drop(KuntuIndex::open_private(&target, false).unwrap());
+
+    let link = root.join("linked.sqlite");
+    symlink(&target, &link).unwrap();
+    let error = KuntuIndex::open_private(&link, false)
+      .err()
+      .expect("writable private store creation must refuse a symlink path");
+    assert!(
+      matches!(&error, IndexError::Io(_)),
+      "unexpected error: {error}"
+    );
+    assert!(fs::symlink_metadata(&link)
+      .unwrap()
+      .file_type()
+      .is_symlink());
+
+    remove_dir_all_if_exists(&root).unwrap();
+  }
+
   #[test]
   fn rebuild_indexes_allowed_files_and_searches_terms() {
     let root = temp_dir("rebuild");

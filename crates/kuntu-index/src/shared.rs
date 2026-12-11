@@ -1433,10 +1433,10 @@ impl KuntuIndex {
 }
 #[cfg(unix)]
 fn nix_flags() -> i32 {
-  // O_NOFOLLOW is platform specific; use nix's safe constants.
-  #[cfg(target_os = "macos")]
+  // Apple's O_NOFOLLOW value is exposed by nix's libc-backed flag constants.
+  #[cfg(any(target_os = "macos", target_os = "ios"))]
   {
-    0x100
+    nix::fcntl::OFlag::O_NOFOLLOW.bits()
   }
   // Android uses the Linux value for O_NOFOLLOW.
   #[cfg(any(target_os = "linux", target_os = "android"))]
