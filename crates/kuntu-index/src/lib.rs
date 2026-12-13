@@ -1685,7 +1685,10 @@ mod tests {
       matches!(&error, IndexError::Io(error) if error.raw_os_error() == Some(nix::errno::Errno::ELOOP as i32)),
       "unexpected error: {error}"
     );
-    assert!(!dangling_target.exists(), "dangling symlink target was created");
+    assert!(
+      !dangling_target.exists(),
+      "dangling symlink target was created"
+    );
 
     remove_dir_all_if_exists(&root).unwrap();
   }
