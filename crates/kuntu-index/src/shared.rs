@@ -1434,7 +1434,7 @@ impl KuntuIndex {
 #[cfg(unix)]
 fn nix_flags() -> i32 {
   // O_NOFOLLOW is platform specific; use nix's safe constants.
-  #[cfg(target_os = "macos")]
+  #[cfg(any(target_os = "macos", target_os = "ios"))]
   {
     0x100
   }
